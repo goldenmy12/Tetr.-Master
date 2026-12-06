@@ -1,0 +1,8 @@
+{
+  "name": "TETR.LAB",
+  "description": "High-level Tetris and TETR.IO precision trainer with real-time sprint analytics, 180-degree SRS+ rotation, piece placement heatmaps, finesse coaching, All Clear mode, interactive spins guide, and an AI coach.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
