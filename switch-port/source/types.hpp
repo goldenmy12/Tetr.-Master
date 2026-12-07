@@ -173,6 +173,41 @@ struct ButtonBindings {
     uint64_t pause      = (1ULL << 10); // HidNpadButton_Plus
 };
 
+enum class ZenGravityMode : uint8_t {
+    Off = 0,      // 0G (floating)
+    Relaxed = 1,  // 0.02G (TETR.IO default)
+    Engaging = 2, // 0.15G
+    Spicy = 3,    // 0.60G
+    Static20G = 4 // 20G instant drop
+};
+
+enum class ZenDisplayMode : uint8_t {
+    Off = 0,
+    Versus = 1,     // APM / VS
+    Time = 2,       // Elapsed time
+    Speed = 3,      // PPS
+    Efficiency = 4  // APP / Finesse
+};
+
+enum class ZenGarbageMode : uint8_t {
+    Off = 0,
+    Backfire05x = 1,
+    Backfire1x = 2,
+    Backfire2x = 3,
+    CheeseLayer = 4, // Maintains N rows of cheese at bottom
+    CheeseTimer = 5  // Sends 1 cheese row every N seconds
+};
+
+struct ZenConfig {
+    bool infiniteHold = false;
+    SpinRule spinRule = SpinRule::AllMiniPlus;
+    ZenGravityMode gravity = ZenGravityMode::Relaxed;
+    ZenDisplayMode display = ZenDisplayMode::Versus;
+    ZenGarbageMode garbage = ZenGarbageMode::Off;
+    int cheeseLayerHeight = 6;   // 1..12 rows
+    int cheeseTimerSec = 5;      // 1..15 seconds
+};
+
 struct GameConfig {
     // Official TETR.IO Manual Handling Defaults: DAS 10F (167ms), ARR 2F (33ms), DCD 1F (17ms), SDF 6x
     int dasMs = 167;                        // 17..333 ms (1.0F..20.0F)
@@ -194,6 +229,7 @@ struct GameConfig {
     bool showGhost = true;
     bool finesseFaultSfx = true;            // Play finessefault.ogg when piece uses suboptimal keys
     uint16_t zenithMods = 0;                // Selected Tarot Mods bitmask for Zenith Tower
+    ZenConfig zen{};                        // Custom Zen mode sidebar settings (Gravity, Hold, Garbage, Cheese)
     BotDifficulty botDifficulty = BotDifficulty::VinceHD;
     RoyaleDifficulty royaleDifficulty = RoyaleDifficulty::Normal;
     MinoSkin skin = MinoSkin::TetrioBevel;
@@ -294,6 +330,7 @@ struct DojoDrill {
     const char* id;
     const char* title;
     const char* category;
+    std::array<const char*, 4> manualSteps; // four.lol step-by-step manual guide
     std::array<const char*, 8> grid;
     std::vector<DrillStage> stages;
 };

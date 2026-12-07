@@ -39,6 +39,8 @@ struct UiState {
     bool rankPromoted = false;
     bool rankDemoted = false;
     int zenithModCursor = 0; // 0..7 quick mod selector on Solo -> Zenith Tower
+    bool zenSidebarOpen = false;
+    int zenSidebarCursor = 0; // 0..6 Zen sidebar customization options
     float countdownTimerSec = 0.0f;
     int countdownLastStep = 3;
     float goFlashTimerSec = 0.0f;
@@ -139,9 +141,22 @@ private:
 
     void drawTitleScreen(const UiState& ui, const SaveRecords& rec, const GameConfig& cfg,
                          const AudioManager& audio, float animTimeSec);
+    void drawZenSidebar(const UiState& ui, const GameConfig& cfg);
     void drawPauseOverlay(const UiState& ui, const GameConfig& cfg, const AudioManager& audio);
     void drawSettingsScreen(const UiState& ui, const GameConfig& cfg, const AudioManager& audio);
     void drawResultOverlay(const TetrisEngine& engine, const Royale99Sim& royale, const UiState& ui);
+
+    // 60 FPS GPU Text Texture Cache (eliminates per-frame FreeType rasterization & texture churn on Switch!)
+    struct TextCacheEntry {
+        TTF_Font* font = nullptr;
+        uint32_t rgb = 0;
+        std::string text;
+        SDL_Texture* tex = nullptr;
+        int w = 0;
+        int h = 0;
+        uint64_t lastUsedFrame = 0;
+    };
+    TextCacheEntry* getOrCreateTextTex(TTF_Font* font, const std::string& text, SDL_Color color);
 
     // Low-level SDL2 helpers
     void drawText(TTF_Font* font, const std::string& text, int x, int y, SDL_Color color, int align = 0);
@@ -166,7 +181,7 @@ private:
     TTF_Font* m_fontHeader = nullptr; // 24px
     TTF_Font* m_fontBig = nullptr;    // 36px
 
-    // Pre-rendered GPU Mino & Additive FX Texture Cache
+    // Pre-rendered GPU Mino, Additive FX & 60 FPS Text Texture Cache
     std::array<SDL_Texture*, 8> m_minoTex{};
     std::array<SDL_Texture*, 8> m_ghostTex{};
     SDL_Texture* m_holdLockedTex = nullptr;
@@ -180,6 +195,10 @@ private:
     bool m_texturesBuilt = false;
     MinoSkin m_cachedSkin = MinoSkin::TetrioBevel;
     ColorPaletteId m_cachedPalette = ColorPaletteId::TetrioOfficial;
+
+    static constexpr size_t TEXT_CACHE_CAPACITY = 256;
+    std::array<TextCacheEntry, TEXT_CACHE_CAPACITY> m_textCache{};
+    uint64_t m_frameCounter = 0;
 };
 
 } // namespace tetrio

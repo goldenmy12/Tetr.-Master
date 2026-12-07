@@ -794,6 +794,7 @@ int main(int argc, char** argv) {
 
     auto syncEngineMechanics = [&]() {
         playerEngine.setMechanicsConfig(cfg.spinRule, cfg.b2bCharging, cfg.stride7Bag, cfg.zenithMods);
+        playerEngine.setZenConfig(cfg.zen);
         botEngine.setMechanicsConfig(cfg.spinRule, cfg.b2bCharging, cfg.stride7Bag, 0);
     };
     syncEngineMechanics();
@@ -1431,8 +1432,39 @@ int main(int argc, char** argv) {
                     startRun(playerEngine.mode(), playerEngine.dojoIndex());
                 }
             } else {
-                // Mode-specific shoulder actions (Dojo drill switch or Royale 99 target cycling)
-                if (playerEngine.mode() == GameMode::Dojo) {
+                // Mode-specific shoulder actions (Zen Custom Sidebar, Dojo drill switch, or Royale 99 target cycling)
+                if (playerEngine.mode() == GameMode::Zen) {
+                    bool tappedZenTab = touch.justTapped && touch.x <= 120 && touch.y >= 48 && touch.y <= 98;
+                    if ((kDown & HidNpadButton_ZL) || tappedZenTab || (ui.zenSidebarOpen && (menuDown & HidNpadButton_B))) {
+                        ui.zenSidebarOpen = !ui.zenSidebarOpen;
+                        audio.playMenuConfirm();
+                    }
+                    if (ui.zenSidebarOpen) {
+                        if (menuDown & (HidNpadButton_Up | HidNpadButton_StickLUp)) {
+                            ui.zenSidebarCursor = (ui.zenSidebarCursor + 6) % 7;
+                            audio.playMenuMove();
+                        } else if (menuDown & (HidNpadButton_Down | HidNpadButton_StickLDown)) {
+                            ui.zenSidebarCursor = (ui.zenSidebarCursor + 1) % 7;
+                            audio.playMenuMove();
+                        }
+                        int delta = 0;
+                        if (menuDown & (HidNpadButton_Left | HidNpadButton_StickLLeft)) delta = -1;
+                        else if (menuDown & (HidNpadButton_Right | HidNpadButton_StickLRight | HidNpadButton_A)) delta = 1;
+                        if (delta != 0) {
+                            switch (ui.zenSidebarCursor) {
+                                case 0: cfg.zen.infiniteHold = !cfg.zen.infiniteHold; break;
+                                case 1: cfg.zen.spinRule = static_cast<SpinRule>((static_cast<int>(cfg.zen.spinRule) + 3 + delta) % 3); break;
+                                case 2: cfg.zen.gravity = static_cast<ZenGravityMode>((static_cast<int>(cfg.zen.gravity) + 5 + delta) % 5); break;
+                                case 3: cfg.zen.display = static_cast<ZenDisplayMode>((static_cast<int>(cfg.zen.display) + 5 + delta) % 5); break;
+                                case 4: cfg.zen.garbage = static_cast<ZenGarbageMode>((static_cast<int>(cfg.zen.garbage) + 6 + delta) % 6); break;
+                                case 5: cfg.zen.cheeseLayerHeight = std::clamp(cfg.zen.cheeseLayerHeight + delta, 1, 12); break;
+                                case 6: cfg.zen.cheeseTimerSec = std::clamp(cfg.zen.cheeseTimerSec + delta, 1, 15); break;
+                            }
+                            playerEngine.setZenConfig(cfg.zen);
+                            audio.playVolBlip();
+                        }
+                    }
+                } else if (playerEngine.mode() == GameMode::Dojo) {
                     if (kDown & HidNpadButton_ZL) {
                         playerEngine.loadDojoDrill(playerEngine.dojoIndex() - 1);
                         playerFx = BoardVisualFx{};
@@ -1452,6 +1484,8 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                // Skip gameplay piece step while Zen customization sidebar is open
+                if (!(playerEngine.mode() == GameMode::Zen && ui.zenSidebarOpen)) {
                 // Step Player 1
                 stepHumanPlayer(0, padP1, kDown, kHeld, dtMs, dtSec,
                                 playerEngine, playerFx, botEngine, botFx, royale,
@@ -1529,6 +1563,7 @@ int main(int argc, char** argv) {
                 stepVisualFx(playerFx, dtSec, playerEngine);
                 if (playerEngine.mode() == GameMode::VsBot || playerEngine.mode() == GameMode::LocalVs2P) {
                     stepVisualFx(botFx, dtSec, botEngine);
+                }
                 }
             }
         }

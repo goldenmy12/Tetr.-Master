@@ -373,14 +373,20 @@ float fxRand01() {
 } // namespace
 
 // ============================================================================
-// Offline four.lol & Competitive Spins Dojo Library
+// Offline four.lol Competitive Manual & Interactive Spin Dojo Library (14 Drills)
 // ============================================================================
 const std::vector<DojoDrill>& getDojoDrills() {
     static const std::vector<DojoDrill> drills = {
         {
             "tki3",
-            "TKI-3 OPENING (TSD)",
+            "TKI-3 (CASTLE TOP)",
             "FOUR.LOL OPENER",
+            {
+                "1. Comece com I deitado no chao esquerdo (col 1-4).",
+                "2. Encaixe L/J formando o teto (overhang) sobre col 3.",
+                "3. O/S/Z fecham o lado direito mantendo B2B pronto.",
+                "PRATICA: Desca o T no encaixe e gire CW/CCW para TSD!"
+            },
             {
                 "..........",
                 "..........",
@@ -393,13 +399,19 @@ const std::vector<DojoDrill>& getDojoDrills() {
             },
             {
                 {PieceType::T, 2, BUFFER_ROWS + 17, 2, true, false, false, 2,
-                 "T-SPIN DOUBLE", "Drop T into notch (X=2), rotate CCW/CW into TSD"}
+                 "T-SPIN DOUBLE", "Desca T no encaixe (X=2) e gire CCW/CW para TSD"}
             }
         },
         {
             "dt-cannon",
             "DT CANNON (TSD -> TST)",
             "FOUR.LOL OPENER",
+            {
+                "1. Saco 1: Monte o gancho L/J esquerdo + base de 3 linhas.",
+                "2. Saco 2: Feche o teto superior criando 2 slots de T.",
+                "3. Dispare TSD (4 ATK) + TST (7 ATK B2B) = 11 linhas!",
+                "PRATICA: Execute o TSD no topo e depois o TST embaixo!"
+            },
             {
                 "..........",
                 "..........",
@@ -412,129 +424,21 @@ const std::vector<DojoDrill>& getDojoDrills() {
             },
             {
                 {PieceType::T, 2, BUFFER_ROWS + 15, 2, true, false, false, 2,
-                 "STAGE 1: TSD", "Slide T into top overhang and spin for T-Spin Double"},
+                 "ETAPA 1: TSD", "Encaixe T no teto superior e gire para T-Spin Double"},
                 {PieceType::T, 2, BUFFER_ROWS + 17, 1, true, false, false, 3,
-                 "STAGE 2: TST", "Stand T vertical against column 3 and kick into TST"}
-            }
-        },
-        {
-            "z-spin",
-            "Z-SPIN DOUBLE (SRS+)",
-            "ALL-SPIN MASTERY",
-            {
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "GGGGG..GGG",
-                "GGGG..GGGG",
-                "GGGGG..GGG"
-            },
-            {
-                {PieceType::Z, 4, BUFFER_ROWS + 17, 2, true, false, false, 2,
-                 "Z-SPIN DOUBLE", "Drop Z vertical (rot 3) at col 5, rotate CCW into Z-Spin Double"}
-            }
-        },
-        {
-            "s-spin",
-            "S-SPIN DOUBLE (SRS+)",
-            "ALL-SPIN MASTERY",
-            {
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "GGG..GGGGG",
-                "GGGG..GGGG",
-                "GGG..GGGGG"
-            },
-            {
-                {PieceType::S, 3, BUFFER_ROWS + 17, 2, true, false, false, 2,
-                 "S-SPIN DOUBLE", "Drop S vertical (rot 1) at col 3, rotate CW into S-Spin Double"}
-            }
-        },
-        {
-            "i-spin",
-            "I-SPIN KICK (HORIZONTAL)",
-            "ALL-SPIN MASTERY",
-            {
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "GGGGGG....",
-                "GGGGGG...G",
-                "GGGGGGGG.G"
-            },
-            {
-                {PieceType::I, 6, BUFFER_ROWS + 17, 0, true, false, false, 1,
-                 "I-SPIN SINGLE", "Drop vertical I at col 8, rotate CW to kick horizontally"}
-            }
-        },
-        {
-            "j-spin",
-            "J-SPIN DOUBLE (HOOK)",
-            "ALL-SPIN MASTERY",
-            {
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "GGG...GGGG",
-                "GGGGG.GGGG",
-                "GGGGG.GGGG"
-            },
-            {
-                {PieceType::J, 3, BUFFER_ROWS + 17, 2, true, false, false, 2,
-                 "J-SPIN DOUBLE", "Lower J vertical into pocket, rotate CW to hook under"}
-            }
-        },
-        {
-            "l-spin",
-            "L-SPIN DOUBLE (HOOK)",
-            "ALL-SPIN MASTERY",
-            {
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "GGGG..GGGG",
-                "GGGG...GGG",
-                "GGGG.GGGGG"
-            },
-            {
-                {PieceType::L, 4, BUFFER_ROWS + 17, 2, true, false, false, 2,
-                 "L-SPIN DOUBLE", "Drop L vertical (rot 1) at col 4, rotate CW to hook into L-Spin Double"}
-            }
-        },
-        {
-            "spin-180",
-            "180 DEG T-SPIN (SRS+)",
-            "180 ROTATION TECH",
-            {
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "..........",
-                "GGGG..GGGG",
-                "GGG...GGGG",
-                "GGGG.GGGGG"
-            },
-            {
-                {PieceType::T, 3, BUFFER_ROWS + 17, 2, true, false, false, 2,
-                 "180 T-SPIN DOUBLE", "Position T upright over slot and press X/Y (180 rot)"}
+                 "ETAPA 2: TST", "Coloque T vertical na col 3 e gire para kick #5 TST"}
             }
         },
         {
             "pco-finish",
             "PERFECT CLEAR OPENER (PCO)",
-            "ALL CLEAR FOUR.LOL",
+            "FOUR.LOL OPENER",
+            {
+                "1. Saco 1: Monte uma caixa 4x4 limpa em um lado (6 cols).",
+                "2. Deixe um espaco exato de 4x4 no outro lado para 3 pecas.",
+                "3. Saco 2: Resolva o All Clear (+5 ATK e mantem B2B!).",
+                "PRATICA: Coloque I vertical e limpe o resto com T!"
+            },
             {
                 "..........",
                 "..........",
@@ -547,15 +451,148 @@ const std::vector<DojoDrill>& getDojoDrills() {
             },
             {
                 {PieceType::I, 6, BUFFER_ROWS + 16, 1, false, false, false, 0,
-                 "STEP 1: PLACE I", "Drop vertical I at column 8/9 to build PC box"},
+                 "ETAPA 1: COLOQUE I", "Desca I vertical na col 8/9 fechando a caixa PC"},
                 {PieceType::T, 6, BUFFER_ROWS + 17, 1, false, true, false, 4,
-                 "STEP 2: ALL CLEAR!", "Clear remaining lines cleanly for 100% Perfect Clear"}
+                 "ETAPA 2: ALL CLEAR!", "Limpe as linhas restantes para 100% Perfect Clear"}
+            }
+        },
+        {
+            "mko-stack",
+            "MKO STACKING (TSD)",
+            "FOUR.LOL OPENER",
+            {
+                "1. Monte J/L + O no canto formando 3 linhas planas.",
+                "2. Z/S cria o teto limpo sem criar buracos no stack.",
+                "3. Permite seguir para TSD, 4-Wide ou PC no 2o saco.",
+                "PRATICA: Gire T no encaixe central para TSD limpo!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGG..GGGGG",
+                "GGG...GGGG",
+                "GGGG.GGGGG"
+            },
+            {
+                {PieceType::T, 3, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "MKO TSD", "Encaixe T na col 4 e gire para T-Spin Double"}
+            }
+        },
+        {
+            "sdpc-opener",
+            "SDPC (SINGLE-DOUBLE PC)",
+            "FOUR.LOL OPENER",
+            {
+                "1. Abertura moderna: faz TSS + TSD levando a PC no saco 3.",
+                "2. Muito forte em Tetra League por acumular B2B rapido.",
+                "3. Mantenha a paridade da caixa direita sempre nivelada.",
+                "PRATICA: Faca o TSD da transicao SDPC!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGGGG..GGG",
+                "GGGG...GGG",
+                "GGGGG.GGGG"
+            },
+            {
+                {PieceType::T, 4, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "SDPC TSD", "Gire T no slot direito para disparar o TSD"}
+            }
+        },
+        {
+            "albatross",
+            "ALBATROSS SPECIAL",
+            "FOUR.LOL OPENER",
+            {
+                "1. Saco 1: L/J + I/O criam TSD imediato de 2 linhas.",
+                "2. Saco 2: Converte direto em TST ou PC de 6 linhas!",
+                "3. Uma das aberturas mais agressivas do four.lol.",
+                "PRATICA: Encaixe o TSD inicial do Albatross!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGGGGG..GG",
+                "GGGGG...GG",
+                "GGGGGG.GGG"
+            },
+            {
+                {PieceType::T, 5, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "ALBATROSS TSD", "Desca T no teto direito e gire CW/CCW"}
+            }
+        },
+        {
+            "stsd",
+            "STSD (SUPER T-SPIN DOUBLE)",
+            "FOUR.LOL T-SPINS",
+            {
+                "1. Cria DOIS T-Spin Doubles empilhados no mesmo poco.",
+                "2. Usa o kick #5 do SRS+ (mesma mecanica do TST!).",
+                "3. Mantem o tabuleiro plano e empilha B2B x2 facil.",
+                "PRATICA: Gire T vertical para o kick STSD!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "GGG..GGGGG",
+                "GG...GGGGG",
+                "GGG.GGGGGG",
+                "GG..GGGGGG",
+                "GGG.GGGGGG"
+            },
+            {
+                {PieceType::T, 2, BUFFER_ROWS + 15, 2, true, false, false, 2,
+                 "STSD #1", "Desca T e gire para o primeiro TSD"},
+                {PieceType::T, 2, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "STSD #2", "Repita no segundo slot para B2B TSD!"}
+            }
+        },
+        {
+            "imperial-cross",
+            "IMPERIAL CROSS",
+            "FOUR.LOL T-SPINS",
+            {
+                "1. Dois TSDs em cruz (vertical) no meio do jogo.",
+                "2. Monte 2 linhas com furo central + 2 overhangs opostos.",
+                "3. Gera 9+ linhas de ataque com B2B em 2 pecas T.",
+                "PRATICA: Execute o TSD superior da cruz!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGGG..GGGG",
+                "GGG...GGGG",
+                "GGGG.GGGGG"
+            },
+            {
+                {PieceType::T, 3, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "IMPERIAL TSD", "Gire T no centro da cruz para T-Spin Double"}
             }
         },
         {
             "stmb-cave",
-            "STMB CAVE (MIDGAME TSD)",
-            "MIDGAME FOUR.LOL",
+            "DONATION / STMB CAVE",
+            "FOUR.LOL MIDGAME",
+            {
+                "1. Doacao: coloque um overhang temporario sobre o poco.",
+                "2. Limpe o TSD e o pouco original volta intacto embaixo!",
+                "3. Essencial no midgame para nao depender so de Quad.",
+                "PRATICA: Encaixe T na caverna lateral direita!"
+            },
             {
                 "..........",
                 "..........",
@@ -568,7 +605,132 @@ const std::vector<DojoDrill>& getDojoDrills() {
             },
             {
                 {PieceType::T, 6, BUFFER_ROWS + 17, 2, true, false, false, 2,
-                 "STMB CAVE TSD", "Tuck T into right-side cave overhang for TSD"}
+                 "STMB CAVE TSD", "Encaixe T sob o teto da caverna direita"}
+            }
+        },
+        {
+            "spin-180",
+            "180 DEG T-SPIN (SRS+)",
+            "FOUR.LOL 180 TECH",
+            {
+                "1. O giro 180 (X/Y) pula direto para o slot sem 2 giros.",
+                "2. Economiza 1 tecla de Finesse e preserva dano integral!",
+                "3. Ideal para encaixes rapidos sob pressao de lixo.",
+                "PRATICA: Posicione T sobre o slot e aperte 180!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGGG..GGGG",
+                "GGG...GGGG",
+                "GGGG.GGGGG"
+            },
+            {
+                {PieceType::T, 3, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "180 T-SPIN DOUBLE", "Posicione T sobre o slot e pressione 180 (X/Y)"}
+            }
+        },
+        {
+            "z-spin",
+            "Z-SPIN DOUBLE (SRS+)",
+            "ALL-SPIN MASTERY",
+            {
+                "1. Regra All-Mini+ / All-Spin: peca Z imovel nas 4 direcoes.",
+                "2. Desca Z em pe (rot 3) encostado no overhang direito.",
+                "3. Gire CCW para encaixar sob o teto mantendo B2B!",
+                "PRATICA: Faca o Z-Spin Double na col 5!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGGGG..GGG",
+                "GGGG..GGGG",
+                "GGGGG..GGG"
+            },
+            {
+                {PieceType::Z, 4, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "Z-SPIN DOUBLE", "Desca Z vertical (rot 3) na col 5 e gire CCW"}
+            }
+        },
+        {
+            "s-spin",
+            "S-SPIN DOUBLE (SRS+)",
+            "ALL-SPIN MASTERY",
+            {
+                "1. Espelho do Z-Spin: use S vertical (rot 1) na esquerda.",
+                "2. Gire CW para encaixar sob o overhang sem deixar buracos.",
+                "3. Mantem B2B e limpa 2 linhas no downstack!",
+                "PRATICA: Faca o S-Spin Double na col 4!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGG..GGGGG",
+                "GGGG..GGGG",
+                "GGG..GGGGG"
+            },
+            {
+                {PieceType::S, 3, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "S-SPIN DOUBLE", "Desca S vertical (rot 1) na col 3 e gire CW"}
+            }
+        },
+        {
+            "i-spin",
+            "I-SPIN KICK (HORIZONTAL)",
+            "ALL-SPIN MASTERY",
+            {
+                "1. No SRS+ a peca I tem kicks simetricos para encaixar.",
+                "2. Desca I vertical no poco direito e gire CW/CCW.",
+                "3. Salva downstacks apertados e mantem B2B vivo!",
+                "PRATICA: Desca I vertical na col 8 e gire CW!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGGGGG....",
+                "GGGGGG...G",
+                "GGGGGGGG.G"
+            },
+            {
+                {PieceType::I, 6, BUFFER_ROWS + 17, 0, true, false, false, 1,
+                 "I-SPIN SINGLE", "Desca I vertical na col 8 e gire CW para chutar"}
+            }
+        },
+        {
+            "l-spin",
+            "L-SPIN DOUBLE (HOOK)",
+            "ALL-SPIN MASTERY",
+            {
+                "1. L-Spin e J-Spin limpam buracos fundos sem desperdicars T.",
+                "2. Desca L vertical (rot 1) alinhado ao teto central.",
+                "3. Gire CW para enganchar sob o overhang!",
+                "PRATICA: Enganche L para L-Spin Double!"
+            },
+            {
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "..........",
+                "GGGG..GGGG",
+                "GGGG...GGG",
+                "GGGG.GGGGG"
+            },
+            {
+                {PieceType::L, 4, BUFFER_ROWS + 17, 2, true, false, false, 2,
+                 "L-SPIN DOUBLE", "Desca L vertical (rot 1) na col 4 e gire CW"}
             }
         }
     };
@@ -589,12 +751,20 @@ void TetrisEngine::setMechanicsConfig(SpinRule spinRule, bool b2bCharging, bool 
     m_zenithMods = zenithMods;
 }
 
+void TetrisEngine::setZenConfig(const ZenConfig& zcfg) {
+    m_zenCfg = zcfg;
+    m_zenCheeseTimerMs = std::max(1, m_zenCfg.cheeseTimerSec) * 1000.0;
+}
+
 SpinRule TetrisEngine::effectiveSpinRule() const {
     if (m_mode == GameMode::Blitz) {
         return SpinRule::TSpinOnly; // Official TETR.IO Blitz uses 3-corner T-Spin only
     }
     if (m_mode == GameMode::Dojo) {
         return SpinRule::AllSpin;   // Dojo drills teach full All-Spins & T-Spins
+    }
+    if (m_mode == GameMode::Zen) {
+        return m_zenCfg.spinRule;   // Custom Zen sidebar spin rule
     }
     if (m_mode == GameMode::ZenithTower && (m_zenithMods & ZenithMod_AllSpin) != 0) {
         return SpinRule::AllSpin;
@@ -926,7 +1096,7 @@ bool TetrisEngine::holdPiece() {
         m_hold = current;
         spawnPiece(swapped);
     }
-    m_holdUsed = true;
+    m_holdUsed = !(m_mode == GameMode::Zen && m_zenCfg.infiniteHold);
     m_pieceKeysThisTurn = 0;
     m_usedSoftDropThisTurn = false;
     return true;
@@ -1393,10 +1563,38 @@ ClearEvent TetrisEngine::lockActivePiece(int dropBonusPoints) {
         return ev;
     }
 
-    // Zen safety auto-clear only if stack reaches buffer ceiling
-    if (m_mode == GameMode::Zen && getMaxStackHeight() >= VISIBLE_ROWS + 2) {
-        for (auto& row : m_board) row.fill(PieceType::None);
-        ev.zenAutoCleared = true;
+    // Zen custom garbage modes (Backfire 0.5x/1x/2x & Cheese Layer) + safety auto-clear
+    if (m_mode == GameMode::Zen) {
+        if (ev.attack > 0) {
+            int backfire = 0;
+            if (m_zenCfg.garbage == ZenGarbageMode::Backfire05x) backfire = (ev.attack + 1) / 2;
+            else if (m_zenCfg.garbage == ZenGarbageMode::Backfire1x) backfire = ev.attack;
+            else if (m_zenCfg.garbage == ZenGarbageMode::Backfire2x) backfire = ev.attack * 2;
+            if (backfire > 0) addIncomingGarbage(backfire, GARBAGE_TRAVEL_DELAY_MS);
+        }
+        if (m_zenCfg.garbage == ZenGarbageMode::CheeseLayer) {
+            int targetH = std::clamp(m_zenCfg.cheeseLayerHeight, 1, 12);
+            int curGarbageRows = 0;
+            for (int r = TOTAL_ROWS - 1; r >= TOTAL_ROWS - targetH; --r) {
+                bool hasG = false;
+                for (int c = 0; c < BOARD_COLS; ++c) {
+                    if (m_board[r][c] == PieceType::Garbage) { hasG = true; break; }
+                }
+                if (hasG) ++curGarbageRows;
+            }
+            if (curGarbageRows < targetH) {
+                int need = targetH - curGarbageRows;
+                for (int i = 0; i < need; ++i) {
+                    m_lastGarbageHole = pickNextGarbageHole(m_lastGarbageHole);
+                    pushGarbageRows(1, m_lastGarbageHole, -1, false);
+                }
+            }
+        }
+        if (getMaxStackHeight() >= VISIBLE_ROWS + 2) {
+            for (auto& row : m_board) row.fill(PieceType::None);
+            m_garbageQueue.clear();
+            ev.zenAutoCleared = true;
+        }
     }
 
     bool clutchPush = false;
@@ -1455,6 +1653,15 @@ float TetrisEngine::getEffectiveGravity(float configuredGravityG) const {
         // Subtle natural tower gravity progression by floor (0.02G on 1F -> 0.35G on 10F)
         return std::max(configuredGravityG, 0.02f + (m_stats.zenithFloor - 1) * 0.035f);
     }
+    if (m_mode == GameMode::Zen) {
+        switch (m_zenCfg.gravity) {
+            case ZenGravityMode::Off:       return 0.0f;
+            case ZenGravityMode::Relaxed:   return 0.02f;
+            case ZenGravityMode::Engaging:  return 0.15f;
+            case ZenGravityMode::Spicy:     return 0.60f;
+            case ZenGravityMode::Static20G: return 20.0f;
+        }
+    }
     return configuredGravityG;
 }
 
@@ -1468,6 +1675,16 @@ void TetrisEngine::advanceTime(double dtMs, float configuredGravityG, bool& outA
     for (auto& pkt : m_garbageQueue) {
         if (pkt.travelRemainingMs > 0.0) {
             pkt.travelRemainingMs = std::max(0.0, pkt.travelRemainingMs - dtMs);
+        }
+    }
+
+    // Zen Cheese Timer: sends 1 messy cheese row every N seconds
+    if (m_mode == GameMode::Zen && m_zenCfg.garbage == ZenGarbageMode::CheeseTimer) {
+        m_zenCheeseTimerMs -= dtMs;
+        if (m_zenCheeseTimerMs <= 0.0) {
+            m_zenCheeseTimerMs = std::max(1, m_zenCfg.cheeseTimerSec) * 1000.0;
+            m_lastGarbageHole = pickNextGarbageHole(m_lastGarbageHole);
+            pushGarbageRows(1, m_lastGarbageHole, -1, false);
         }
     }
 

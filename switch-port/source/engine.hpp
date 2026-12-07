@@ -46,6 +46,7 @@ public:
     TetrisEngine();
 
     void setMechanicsConfig(SpinRule spinRule, bool b2bCharging, bool stride7Bag, uint16_t zenithMods = 0);
+    void setZenConfig(const ZenConfig& zcfg);
     void reset(GameMode mode, uint32_t seed = 0, int dojoDrillIndex = 0);
     void loadDojoDrill(int drillIndex);
     void reloadCurrentDojoDrill();
@@ -156,6 +157,8 @@ private:
     int m_lastGarbageHole = 4;
     int m_solidRows = 0;              // Indestructible Zenith Fatigue floor rows
     double m_zenithAttackTimerMs = 4500.0;
+    ZenConfig m_zenCfg{};
+    double m_zenCheeseTimerMs = 5000.0;
 
     // Dojo state
     int m_dojoIndex = 0;

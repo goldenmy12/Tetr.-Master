@@ -269,6 +269,12 @@ void SwitchRenderer::freeCachedTextures() {
     if (m_glowTex) { SDL_DestroyTexture(m_glowTex); m_glowTex = nullptr; }
     if (m_beamTex) { SDL_DestroyTexture(m_beamTex); m_beamTex = nullptr; }
     if (m_customSkinSheet) { SDL_DestroyTexture(m_customSkinSheet); m_customSkinSheet = nullptr; }
+    for (auto& e : m_textCache) {
+        if (e.tex) { SDL_DestroyTexture(e.tex); e.tex = nullptr; }
+        e.font = nullptr;
+        e.text.clear();
+        e.lastUsedFrame = 0;
+    }
     m_hasCustomSkin = false;
     m_customSkinIsGrid6x2 = false;
     m_texturesBuilt = false;
@@ -392,52 +398,89 @@ void SwitchRenderer::drawStarburst(int cx, int cy, float outerR, float innerR, f
     drawRectFilled(cx - core / 2, cy - core / 2, core, core, col.r, col.g, col.b, alpha);
 }
 
-void SwitchRenderer::drawText(TTF_Font* font, const std::string& text, int x, int y, SDL_Color color, int align) {
-    if (!font || text.empty() || color.a < 2) return;
+SwitchRenderer::TextCacheEntry* SwitchRenderer::getOrCreateTextTex(TTF_Font* font, const std::string& text, SDL_Color color) {
+    if (!font || text.empty()) return nullptr;
+    uint32_t rgb = (static_cast<uint32_t>(color.r) << 16) |
+                   (static_cast<uint32_t>(color.g) << 8)  |
+                   static_cast<uint32_t>(color.b);
+
+    size_t lruIdx = 0;
+    uint64_t oldestFrame = UINT64_MAX;
+    for (size_t i = 0; i < TEXT_CACHE_CAPACITY; ++i) {
+        auto& e = m_textCache[i];
+        if (e.tex && e.font == font && e.rgb == rgb && e.text == text) {
+            e.lastUsedFrame = m_frameCounter;
+            return &e;
+        }
+        if (!e.tex) {
+            lruIdx = i;
+            oldestFrame = 0;
+        } else if (e.lastUsedFrame < oldestFrame) {
+            oldestFrame = e.lastUsedFrame;
+            lruIdx = i;
+        }
+    }
+
+    auto& slot = m_textCache[lruIdx];
+    if (slot.tex) {
+        SDL_DestroyTexture(slot.tex);
+        slot.tex = nullptr;
+    }
+
     SDL_Color solidCol{color.r, color.g, color.b, 255};
     SDL_Surface* surf = TTF_RenderUTF8_Blended(font, text.c_str(), solidCol);
-    if (!surf) return;
+    if (!surf) return nullptr;
     SDL_Texture* tex = SDL_CreateTextureFromSurface(m_renderer, surf);
-    if (tex) {
-        SDL_Rect dst{x, y, surf->w, surf->h};
-        if (align == 1) dst.x = x - surf->w / 2;
-        else if (align == 2) dst.x = x - surf->w;
-        SDL_SetTextureAlphaMod(tex, color.a);
-        SDL_RenderCopy(m_renderer, tex, nullptr, &dst);
-        SDL_DestroyTexture(tex);
-    }
+    int w = surf->w;
+    int h = surf->h;
     SDL_FreeSurface(surf);
+    if (!tex) return nullptr;
+
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    slot.font = font;
+    slot.rgb = rgb;
+    slot.text = text;
+    slot.tex = tex;
+    slot.w = w;
+    slot.h = h;
+    slot.lastUsedFrame = m_frameCounter;
+    return &slot;
+}
+
+void SwitchRenderer::drawText(TTF_Font* font, const std::string& text, int x, int y, SDL_Color color, int align) {
+    if (!font || text.empty() || color.a < 2) return;
+    TextCacheEntry* e = getOrCreateTextTex(font, text, color);
+    if (!e || !e->tex) return;
+    SDL_Rect dst{x, y, e->w, e->h};
+    if (align == 1) dst.x = x - e->w / 2;
+    else if (align == 2) dst.x = x - e->w;
+    SDL_SetTextureAlphaMod(e->tex, color.a);
+    SDL_RenderCopy(m_renderer, e->tex, nullptr, &dst);
 }
 
 void SwitchRenderer::drawScaledText(TTF_Font* font, const std::string& text, int x, int y,
                                     SDL_Color color, float scale, int align, bool additiveGlow) {
     if (!font || text.empty() || color.a < 4) return;
-    SDL_Color solidCol{color.r, color.g, color.b, 255};
-    SDL_Surface* surf = TTF_RenderUTF8_Blended(font, text.c_str(), solidCol);
-    if (!surf) return;
-    SDL_Texture* tex = SDL_CreateTextureFromSurface(m_renderer, surf);
-    if (tex) {
-        int dw = std::max(1, static_cast<int>(std::round(surf->w * scale)));
-        int dh = std::max(1, static_cast<int>(std::round(surf->h * scale)));
-        int dx = x;
-        if (align == 1) dx = x - dw / 2;
-        else if (align == 2) dx = x - dw;
-        int dy = y + (surf->h - dh) / 2;
-        SDL_Rect dst{dx, dy, dw, dh};
+    TextCacheEntry* e = getOrCreateTextTex(font, text, color);
+    if (!e || !e->tex) return;
+    int dw = std::max(1, static_cast<int>(std::round(e->w * scale)));
+    int dh = std::max(1, static_cast<int>(std::round(e->h * scale)));
+    int dx = x;
+    if (align == 1) dx = x - dw / 2;
+    else if (align == 2) dx = x - dw;
+    int dy = y + (e->h - dh) / 2;
+    SDL_Rect dst{dx, dy, dw, dh};
 
-        if (additiveGlow) {
-            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_ADD);
-            SDL_SetTextureAlphaMod(tex, clampU8(static_cast<int>(color.a * 0.50f)));
-            SDL_Rect glowDst{dx - 2, dy - 1, dw + 4, dh + 2};
-            SDL_RenderCopy(m_renderer, tex, nullptr, &glowDst);
-            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-        }
-
-        SDL_SetTextureAlphaMod(tex, color.a);
-        SDL_RenderCopy(m_renderer, tex, nullptr, &dst);
-        SDL_DestroyTexture(tex);
+    if (additiveGlow) {
+        SDL_SetTextureBlendMode(e->tex, SDL_BLENDMODE_ADD);
+        SDL_SetTextureAlphaMod(e->tex, clampU8(static_cast<int>(color.a * 0.50f)));
+        SDL_Rect glowDst{dx - 2, dy - 1, dw + 4, dh + 2};
+        SDL_RenderCopy(m_renderer, e->tex, nullptr, &glowDst);
+        SDL_SetTextureBlendMode(e->tex, SDL_BLENDMODE_BLEND);
     }
-    SDL_FreeSurface(surf);
+
+    SDL_SetTextureAlphaMod(e->tex, color.a);
+    SDL_RenderCopy(m_renderer, e->tex, nullptr, &dst);
 }
 
 // ============================================================================
@@ -2009,27 +2052,40 @@ void SwitchRenderer::drawSoloGameplay(const TetrisEngine& engine, const BoardVis
     drawText(m_fontTiny, bigLabel, centerX, bottomY + 68, {161, 161, 170, 255}, 1);
     drawProgressPips(centerX, bottomY + 88, pips);
 
-    // Dojo drill instruction card (right side panel when in Dojo mode)
+    // Dojo four.lol Interactive Manual & Practice Card (right side panel when in Dojo mode)
     if (engine.mode() == GameMode::Dojo) {
         const auto& d = engine.currentDojoDrill();
-        int dx = SOLO_BOARD_X + SOLO_BOARD_W + sideW + 24;
+        int dx = SOLO_BOARD_X + SOLO_BOARD_W + sideW + 18;
         int dy = SOLO_BOARD_Y + PEEK_ROWS * SOLO_CELL;
-        int dw = 290;
-        int dh = 230;
-        drawRectFilled(dx, dy, dw, dh, 10, 12, 18, 240);
+        int dw = 326;
+        int dh = 338;
+        drawRectFilled(dx, dy, dw, dh, 10, 12, 18, 244);
         drawRectFilled(dx, dy, dw, 3, 82, 189, 147, 255);
-        drawRectOutline(dx, dy, dw, dh, 54, 62, 78, 220);
-        drawText(m_fontTiny, d.category, dx + 14, dy + 14, {82, 189, 147, 255});
-        drawText(m_fontBody, d.title, dx + 14, dy + 34, {255, 255, 255, 255});
+        drawRectOutline(dx, dy, dw, dh, 54, 62, 78, 225);
+
+        std::snprintf(buf, sizeof(buf), "%s  (%d/%d)", d.category,
+                      engine.dojoIndex() + 1, static_cast<int>(getDojoDrills().size()));
+        drawText(m_fontTiny, buf, dx + 14, dy + 12, {82, 189, 147, 255});
+        drawText(m_fontBody, d.title, dx + 14, dy + 30, {255, 255, 255, 255});
+
+        // four.lol Step-by-Step Manual Guide
+        drawText(m_fontTiny, "MANUAL FOUR.LOL (COMO MONTAR & PRATICAR):", dx + 14, dy + 60, {250, 204, 21, 255});
+        for (int i = 0; i < 4; ++i) {
+            if (d.manualSteps[i] && d.manualSteps[i][0] != '\0') {
+                drawText(m_fontTiny, d.manualSteps[i], dx + 14, dy + 80 + i * 20, {218, 224, 238, 255});
+            }
+        }
+
+        drawRectFilled(dx + 14, dy + 168, dw - 28, 1, 56, 64, 82, 180);
         const DrillStage* stg = engine.currentDojoStage();
         if (stg) {
-            drawText(m_fontSmall, stg->label, dx + 14, dy + 68, {234, 212, 119, 255});
-            drawText(m_fontTiny, stg->hint, dx + 14, dy + 94, {200, 208, 224, 255});
+            drawText(m_fontSmall, stg->label, dx + 14, dy + 178, {234, 212, 119, 255});
+            drawText(m_fontTiny, stg->hint, dx + 14, dy + 202, {186, 198, 218, 255});
         }
         if (!engine.dojoFeedback().empty()) {
-            drawText(m_fontSmall, engine.dojoFeedback(), dx + 14, dy + 140, {140, 229, 194, 255});
+            drawText(m_fontSmall, engine.dojoFeedback(), dx + 14, dy + 244, {140, 229, 194, 255});
         }
-        drawText(m_fontTiny, "[ZL/ZR] TROCAR DRILL   [-] REPETIR", dx + 14, dy + 196, {150, 160, 180, 255});
+        drawText(m_fontTiny, "[ZL/ZR] PROXIMO DRILL (14)   [-] REPETIR", dx + 14, dy + 310, {150, 160, 180, 255});
     } else if (engine.mode() == GameMode::ZenithTower) {
         // Zenith Tower Season 2 Telemetry Card (Altitude, Floor Progress, Climb Speed, Mods & Fatigue)
         int zx = SOLO_BOARD_X + SOLO_BOARD_W + sideW + 22;
@@ -2674,6 +2730,95 @@ void SwitchRenderer::drawResultOverlay(const TetrisEngine& engine, const Royale9
     drawText(m_fontBody, "[B] MENU PRINCIPAL", RX + 475, RY + 444, {255, 255, 255, 255}, 1);
 }
 
+void SwitchRenderer::drawZenSidebar(const UiState& ui, const GameConfig& cfg) {
+    // Always draw compact "ZEN [ZL]" tab at top-left so player knows they can customize Zen live!
+    if (!ui.zenSidebarOpen) {
+        drawRectFilled(0, 56, 112, 34, 18, 22, 30, 228);
+        drawRectOutline(0, 56, 112, 34, 82, 189, 147, 210);
+        drawText(m_fontSmall, "ZEN  [ZL]", 14, 65, {235, 245, 240, 255});
+        return;
+    }
+
+    // Exact TETR.IO ZEN dark translucent left customization sidebar!
+    const int pw = 320;
+    drawRectFilled(0, 0, pw, LOGICAL_H, 12, 14, 18, 242);
+    drawRectFilled(pw - 2, 0, 2, LOGICAL_H, 82, 189, 147, 220);
+
+    drawText(m_fontHeader, "ZEN CUSTOM", 20, 18, {255, 255, 255, 255});
+    drawText(m_fontTiny, "[ZL/B] FECHAR   [UP/DN] ESCOLHER   [L/R] MUDAR", 20, 50, {160, 175, 195, 255});
+
+    auto spinName = [](SpinRule r) -> const char* {
+        if (r == SpinRule::AllMiniPlus) return "ALL-MINI+";
+        if (r == SpinRule::AllSpin) return "ALL-SPINS";
+        return "T-SPINS";
+    };
+    auto gravName = [](ZenGravityMode g) -> const char* {
+        switch (g) {
+            case ZenGravityMode::Off:       return "OFF (0G)";
+            case ZenGravityMode::Relaxed:   return "RELAXED (0.02G)";
+            case ZenGravityMode::Engaging:  return "ENGAGING (0.15G)";
+            case ZenGravityMode::Spicy:     return "SPICY (0.60G)";
+            case ZenGravityMode::Static20G: return "STATIC (20G)";
+        }
+        return "RELAXED";
+    };
+    auto dispName = [](ZenDisplayMode d) -> const char* {
+        switch (d) {
+            case ZenDisplayMode::Off:        return "OFF";
+            case ZenDisplayMode::Versus:     return "VERSUS (APM/PPS)";
+            case ZenDisplayMode::Time:       return "TIME";
+            case ZenDisplayMode::Speed:      return "SPEED (PPS)";
+            case ZenDisplayMode::Efficiency: return "EFFICIENCY";
+        }
+        return "VERSUS";
+    };
+    auto garName = [](ZenGarbageMode g) -> const char* {
+        switch (g) {
+            case ZenGarbageMode::Off:         return "OFF";
+            case ZenGarbageMode::Backfire05x: return "BACKFIRE 0.5X";
+            case ZenGarbageMode::Backfire1x:  return "BACKFIRE 1X";
+            case ZenGarbageMode::Backfire2x:  return "BACKFIRE 2X";
+            case ZenGarbageMode::CheeseLayer: return "CHEESE LAYER";
+            case ZenGarbageMode::CheeseTimer: return "CHEESE TIMER";
+        }
+        return "OFF";
+    };
+
+    struct ZenRow {
+        const char* section;
+        const char* label;
+        std::string value;
+    };
+    ZenRow rows[7] = {
+        {"MISC",    "INFINITE HOLD",   cfg.zen.infiniteHold ? "ON" : "OFF"},
+        {"SPINS",   "SPIN RULE",       spinName(cfg.zen.spinRule)},
+        {"GRAVITY", "GRAVITY PRESET",  gravName(cfg.zen.gravity)},
+        {"DISPLAY", "HUD DISPLAY",     dispName(cfg.zen.display)},
+        {"GARBAGE", "GARBAGE MODE",    garName(cfg.zen.garbage)},
+        {"GARBAGE", "CHEESE HEIGHT",   std::to_string(cfg.zen.cheeseLayerHeight) + " LINHAS"},
+        {"GARBAGE", "CHEESE TIMER",    std::to_string(cfg.zen.cheeseTimerSec) + " SEG"}
+    };
+
+    int y = 84;
+    const char* lastSec = "";
+    for (int i = 0; i < 7; ++i) {
+        if (std::strcmp(lastSec, rows[i].section) != 0) {
+            lastSec = rows[i].section;
+            drawText(m_fontSmall, rows[i].section, 20, y, {120, 226, 185, 255});
+            y += 22;
+        }
+        bool sel = (ui.zenSidebarCursor == i);
+        drawRectFilled(14, y, pw - 28, 42, sel ? 34 : 20, sel ? 48 : 24, sel ? 56 : 32, sel ? 245 : 190);
+        if (sel) {
+            drawRectOutline(14, y, pw - 28, 42, 82, 225, 175, 255);
+            drawRectFilled(14, y, 4, 42, 82, 225, 175, 255);
+        }
+        drawText(m_fontTiny, rows[i].label, 26, y + 6, sel ? SDL_Color{255, 255, 255, 255} : SDL_Color{170, 180, 196, 255});
+        drawText(m_fontSmall, "< " + rows[i].value + " >", 26, y + 21, sel ? SDL_Color{110, 240, 195, 255} : SDL_Color{226, 232, 240, 255});
+        y += 48;
+    }
+}
+
 void SwitchRenderer::renderFrame(const TetrisEngine& playerEngine,
                                  const BoardVisualFx& playerFx,
                                  const TetrisEngine& botEngine,
@@ -2684,6 +2829,7 @@ void SwitchRenderer::renderFrame(const TetrisEngine& playerEngine,
                                  const SaveRecords& rec,
                                  const UiState& ui,
                                  float animTimeSec) {
+    ++m_frameCounter;
     ensureMinoTextures(cfg.skin, cfg.palette);
 
     if (ui.screen == AppScreen::Title || ui.screen == AppScreen::Settings) {
@@ -2703,6 +2849,9 @@ void SwitchRenderer::renderFrame(const TetrisEngine& playerEngine,
             drawRoyale99Gameplay(playerEngine, playerFx, royale, cfg, ui, animTimeSec);
         } else {
             drawSoloGameplay(playerEngine, playerFx, cfg, rec, ui, animTimeSec);
+            if (playerEngine.mode() == GameMode::Zen && ui.screen == AppScreen::Playing) {
+                drawZenSidebar(ui, cfg);
+            }
         }
 
         if (ui.screen == AppScreen::Paused) {
