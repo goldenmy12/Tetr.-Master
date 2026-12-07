@@ -26,14 +26,18 @@ struct UiState {
     AppScreen screen = AppScreen::Title;
     AppScreen settingsReturnScreen = AppScreen::Title;
     TitleSubView titleView = TitleSubView::Home;
-    int titleCursor = 0;    // Home: 0..3, Multiplayer: 0..1, Solo: 0..3
-    int pauseCursor = 0;    // 0..8 (Resume, Restart, Track, Shuffle, Music Vol, SFX Vol, Settings, Menu, Exit)
-    int settingsCursor = 0; // 0..25
+    int titleCursor = 0;    // Home: 0..3, Multiplayer: 0..2, Solo: 0..4
+    int pauseCursor = 0;    // 0..8
+    int settingsCursor = 0; // 0..33
     int settingsScroll = 0;
     bool awaitingRemap = false;
     int remapActionIdx = -1;
     bool newPersonalBest = false;
     bool playerWonMatch = false;
+    int trDelta = 0;
+    bool rankPromoted = false;
+    bool rankDemoted = false;
+    int zenithModCursor = 0; // 0..7 quick mod selector on Solo -> Zenith Tower
     float countdownTimerSec = 0.0f;
     int countdownLastStep = 3;
     float goFlashTimerSec = 0.0f;
@@ -103,6 +107,7 @@ private:
                               int miniCell, MinoSkin skin, ColorPaletteId pal);
     void drawB2BChargeBadge(int rightEdgeX, int y, int width, int b2bCount, float animTimeSec);
     void drawAnimatedCallout(int rightEdgeX, int y, const SideCallout& callout);
+    void drawAttackBeams(const BoardVisualFx& fx);
     void drawProgressPips(int centerX, int y, int activePips);
     void drawSliderBar(int x, int y, int w, int h, float ratio, ColorRGB fillCol);
 
@@ -118,7 +123,8 @@ private:
     void drawBoardMatrix(const TetrisEngine& engine, const BoardVisualFx& fx,
                          int boardX, int boardY, int cellSize,
                          const GameConfig& cfg, bool drawDojoTarget, float animTimeSec);
-    void drawGarbageMeter(int x, int y, int height, int cellSize, int pendingLines, float animTimeSec);
+    void drawGarbageMeter(int x, int y, int height, int cellSize,
+                          int activeLines, int travelingLines, float animTimeSec);
 
     // Gameplay & Screen Layouts
     void drawCountdownOverlay(int centerX, int centerY, const UiState& ui);

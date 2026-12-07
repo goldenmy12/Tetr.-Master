@@ -20,7 +20,8 @@ constexpr int BFS_MAX_STATES = 2560;
 constexpr int BFS_X_MIN = -2;
 constexpr int BFS_X_SPAN = 14; // x in [-2 .. 11]
 constexpr int BFS_VISIT_SIZE = BFS_X_SPAN * TOTAL_ROWS * 4;
-constexpr int CAND_SEEN_SIZE = BFS_X_SPAN * TOTAL_ROWS * 4 * 5;
+constexpr int SPIN_KIND_COUNT = 6; // None, TSpin, TSpinMini, AllSpin, AllSpinMini, Spin180
+constexpr int CAND_SEEN_SIZE = BFS_X_SPAN * TOTAL_ROWS * 4 * SPIN_KIND_COUNT;
 constexpr int MAX_CANDIDATES = 160;
 constexpr int MAX_BEAM_WIDTH = 12;
 constexpr int MAX_BEAM_POOL = 144;
@@ -128,6 +129,12 @@ SpinKind detectSpinBits(const BitBoard& b,
     if (!lastMoveWasRotate || type == PieceType::O) return SpinKind::None;
     const int pIdx = static_cast<int>(type);
 
+    const bool blockedUp    = !isValidBits(b, pIdx, x, y - 1, rot);
+    const bool blockedDown  = !isValidBits(b, pIdx, x, y + 1, rot);
+    const bool blockedLeft  = !isValidBits(b, pIdx, x - 1, y, rot);
+    const bool blockedRight = !isValidBits(b, pIdx, x + 1, y, rot);
+    const bool immobile = blockedUp && blockedDown && blockedLeft && blockedRight;
+
     if (type == PieceType::T) {
         const int cx = x + 1;
         const int cy = y + 1;
@@ -136,7 +143,9 @@ SpinKind detectSpinBits(const BitBoard& b,
         const bool sw = isSolidCellBits(b, cx - 1, cy + 1);
         const bool se = isSolidCellBits(b, cx + 1, cy + 1);
         const int corners = (nw ? 1 : 0) + (ne ? 1 : 0) + (sw ? 1 : 0) + (se ? 1 : 0);
-        if (corners < 3) return SpinKind::None;
+        if (corners < 3) {
+            return immobile ? SpinKind::TSpinMini : SpinKind::None;
+        }
 
         int frontCorners = 0;
         if (rot == 0) frontCorners = (nw ? 1 : 0) + (ne ? 1 : 0);
@@ -150,12 +159,8 @@ SpinKind detectSpinBits(const BitBoard& b,
         return SpinKind::TSpinMini;
     }
 
-    // Immobile rule for All-Spin (L, J, S, Z, I) and 180° Spins
-    const bool blockedUp    = !isValidBits(b, pIdx, x, y - 1, rot);
-    const bool blockedDown  = !isValidBits(b, pIdx, x, y + 1, rot);
-    const bool blockedLeft  = !isValidBits(b, pIdx, x - 1, y, rot);
-    const bool blockedRight = !isValidBits(b, pIdx, x + 1, y, rot);
-    if (blockedUp && blockedDown && blockedLeft && blockedRight) {
+    // Immobile rule for All-Spin / All-Mini+ (L, J, S, Z, I) and 180° Spins
+    if (immobile) {
         return (rotDir == RotationDir::Rot180) ? SpinKind::Spin180 : SpinKind::AllSpin;
     }
     return SpinKind::None;
@@ -182,10 +187,15 @@ inline LockResult lockAndClearBits(const BitBoard& b,
         }
     }
 
-    int writeRow = TOTAL_ROWS - 1;
+    int playableBottom = TOTAL_ROWS;
+    while (playableBottom > 0 && b.rows[playableBottom - 1] == FULL_ROW_MASK) {
+        --playableBottom;
+    }
+
+    int writeRow = playableBottom - 1;
     int cleared = 0;
     uint16_t nonEmptyMask = 0;
-    for (int r = TOTAL_ROWS - 1; r >= 0; --r) {
+    for (int r = playableBottom - 1; r >= 0; --r) {
         const uint16_t m = out.rows[r];
         if (m == FULL_ROW_MASK) {
             ++cleared;
@@ -392,9 +402,9 @@ IntelligenceProfile getProfile(BotDifficulty d) {
 }
 
 inline bool isDownstackMode(const BitBoardMetrics& before, int incomingGarbage) {
-    if (before.maxHeight >= 11) return true;
-    if (incomingGarbage >= 4) return true;
-    if (before.holes >= 3 && before.maxHeight >= 8) return true;
+    if (before.maxHeight >= 10) return true;
+    if (incomingGarbage >= 3) return true;
+    if (before.holes >= 1 && (before.maxHeight >= 6 || incomingGarbage >= 1)) return true;
     return false;
 }
 
@@ -474,8 +484,12 @@ PlacementEval evaluateTransition(const BitBoardMetrics& before,
                              + static_cast<float>(std::min(nextCombo, 8) * nextCombo) * 42.0f;
             }
         }
-        if (incomingGarbage > 0 && attack > 0) {
-            actionScore += static_cast<float>(std::min(incomingGarbage, attack)) * 210.0f;
+        if (incomingGarbage > 0 && linesCleared > 0) {
+            // TETR.IO Combo Blocking: ANY line clear blocks incoming garbage from rising on this lock!
+            actionScore += static_cast<float>(std::min(8, incomingGarbage)) * 240.0f;
+            if (attack > 0) {
+                actionScore += static_cast<float>(std::min(incomingGarbage, attack)) * 210.0f;
+            }
         }
     } else {
         const bool uncoveredAny = (before.holes - after.holes) > 0;
@@ -539,6 +553,25 @@ PlacementEval evaluateTransition(const BitBoardMetrics& before,
     }
     if (after.maxHeight > 17) {
         boardScore -= static_cast<float>(after.maxHeight - 17) * 620.0f;
+    }
+
+    // TETR.IO V-Shape Spawn Survival: protect center spawn columns (3..6) against imminent garbage block-out!
+    // Applied to actionScore as well so multi-ply beam search never picks a ply-1 spawn suicide!
+    const int pendingRise = (linesCleared == 0)
+        ? std::min(8, incomingGarbage)
+        : std::max(0, std::min(8, incomingGarbage - attack));
+    int centerMaxH = 0;
+    for (int c = 3; c <= 6; ++c) {
+        if (after.colHeights[c] > centerMaxH) centerMaxH = after.colHeights[c];
+    }
+    const int projectedSpawnH = centerMaxH + pendingRise;
+    if (projectedSpawnH >= 15) {
+        boardScore -= static_cast<float>(projectedSpawnH - 14) * 520.0f;
+    }
+    if (projectedSpawnH >= 19) {
+        const float deathPenalty = 24000.0f + static_cast<float>(projectedSpawnH - 18) * 9000.0f;
+        actionScore -= deathPenalty;
+        boardScore -= deathPenalty;
     }
 
     // Well Preservation Bonus (9-0, 0-9, or 6-3) during Upstack
@@ -681,8 +714,9 @@ inline void nextCandEpoch() {
 
 inline bool markCandSeen(int x, int y, int rot, SpinKind sp) {
     const int ix = x - BFS_X_MIN;
-    if (ix < 0 || ix >= BFS_X_SPAN || y < 0 || y >= TOTAL_ROWS) return false;
-    const int idx = (((ix * TOTAL_ROWS + y) * 4 + (rot & 3)) * 5) + static_cast<int>(sp);
+    const int isp = static_cast<int>(sp);
+    if (ix < 0 || ix >= BFS_X_SPAN || y < 0 || y >= TOTAL_ROWS || isp < 0 || isp >= SPIN_KIND_COUNT) return false;
+    const int idx = (((ix * TOTAL_ROWS + y) * 4 + (rot & 3)) * SPIN_KIND_COUNT) + isp;
     if (gScratch.candSeen[idx] == gScratch.candEpoch) return false;
     gScratch.candSeen[idx] = gScratch.candEpoch;
     return true;
@@ -727,9 +761,19 @@ void generateCandidatesForPiece(const BitBoard& board,
     if (pieceType == PieceType::None || pieceType == PieceType::Garbage) return;
     const int pIdx = static_cast<int>(pieceType);
     const int spawnX = 3;
-    const int spawnY = BUFFER_ROWS - 2;
+    int spawnY = BUFFER_ROWS - 2;
 
-    if (!isValidBits(board, pIdx, spawnX, spawnY, 0)) return;
+    if (!isValidBits(board, pIdx, spawnX, spawnY, 0)) {
+        bool lifted = false;
+        for (int lift = 1; lift <= 4; ++lift) {
+            if (isValidBits(board, pIdx, spawnX, spawnY - lift, 0)) {
+                spawnY -= lift;
+                lifted = true;
+                break;
+            }
+        }
+        if (!lifted) return;
+    }
 
     nextCandEpoch();
 

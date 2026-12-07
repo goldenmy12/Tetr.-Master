@@ -672,6 +672,47 @@ void AudioManager::loadAndSynthesizeAllSfx(const char* sfxDirPath) {
         {Wave::Noise,    1000.0f, 1000.0f, 0.68f, 0.12f, 0.0f, 0.0005f, 2.2f, 1.00f, FilterMode::BandPass, 1050.0f, 1.1f, 0.0f}
     }, 0.92f);
 
+    loadOrSynth(SfxId::DamageAlert, {"damage_alert"}, {
+        {Wave::Triangle, 660.0f, 880.0f,  0.76f, 0.085f, 0.0f,  0.001f, 1.8f, 0.8f, FilterMode::None, 0.0f, 0.7f, 0.0f},
+        {Wave::Sine,     880.0f, 1174.7f, 0.70f, 0.095f, 0.05f, 0.001f, 1.8f, 0.8f, FilterMode::None, 0.0f, 0.7f, 0.0f}
+    }, 0.84f);
+
+    loadOrSynth(SfxId::Counter, {"counter"}, {
+        {Wave::SoftSaw,  440.0f, 784.0f,  0.74f, 0.11f, 0.0f, 0.001f, 1.7f, 0.75f, FilterMode::LowPass, 3200.0f, 0.8f, 0.0f}
+    }, 0.85f);
+
+    loadOrSynth(SfxId::Offset, {"offset", "counter"}, {
+        {Wave::Sine,     587.33f, 1046.5f, 0.78f, 0.13f, 0.0f, 0.001f, 1.6f, 0.80f, FilterMode::None, 0.0f, 0.7f, 0.0f}
+    }, 0.86f);
+
+    loadOrSynth(SfxId::SurgeFire, {"fire", "detonated"}, {
+        {Wave::SoftSaw,  180.0f, 520.0f,  0.86f, 0.28f, 0.00f, 0.002f, 1.4f, 0.7f, FilterMode::LowPass, 2800.0f, 0.85f, -0.2f},
+        {Wave::Noise,    1000.0f, 1000.0f, 0.65f, 0.24f, 0.00f, 0.001f, 1.6f, 1.0f, FilterMode::BandPass, 1600.0f, 1.1f,  0.2f}
+    }, 0.94f);
+
+    loadOrSynth(SfxId::ThunderSmall, {"thunder2", "thunder1"}, {
+        {Wave::Sine,     125.0f, 38.0f,   0.90f, 0.26f, 0.0f, 0.001f, 1.5f, 0.5f, FilterMode::LowPass,  450.0f, 0.8f, 0.0f},
+        {Wave::Noise,    1000.0f, 1000.0f, 0.60f, 0.22f, 0.0f, 0.001f, 1.8f, 1.0f, FilterMode::BandPass, 1100.0f, 1.0f, 0.0f}
+    }, 0.92f);
+
+    loadOrSynth(SfxId::ThunderBig, {"thunder6", "thunder5"}, {
+        {Wave::Sine,     140.0f, 30.0f,   0.98f, 0.38f, 0.0f, 0.001f, 1.4f, 0.45f, FilterMode::LowPass,  420.0f, 0.8f, 0.0f},
+        {Wave::Noise,    1000.0f, 1000.0f, 0.78f, 0.34f, 0.0f, 0.001f, 1.6f, 1.0f,  FilterMode::BandPass, 920.0f, 0.9f, 0.0f}
+    }, 0.96f);
+
+    loadOrSynth(SfxId::RankRaise, {"rankraise", "ratingraise"}, {
+        {Wave::Sine,     523.25f, 1046.5f, 0.82f, 0.32f, 0.00f, 0.002f, 1.3f, 0.8f, FilterMode::None, 0.0f, 0.7f, -0.2f},
+        {Wave::Sine,     659.25f, 1318.5f, 0.84f, 0.36f, 0.08f, 0.002f, 1.3f, 0.8f, FilterMode::None, 0.0f, 0.7f,  0.2f}
+    }, 0.94f);
+
+    loadOrSynth(SfxId::RankLower, {"ranklower", "ratinglower"}, {
+        {Wave::Triangle, 440.0f, 220.0f,  0.76f, 0.28f, 0.0f, 0.002f, 1.5f, 0.8f, FilterMode::LowPass, 1200.0f, 0.8f, 0.0f}
+    }, 0.84f);
+
+    loadOrSynth(SfxId::ZenithWhirl, {"speed_tick_whirl", "levelup"}, {
+        {Wave::Sine,     440.0f, 1320.0f, 0.82f, 0.26f, 0.0f, 0.002f, 1.4f, 0.8f, FilterMode::None, 0.0f, 0.7f, 0.0f}
+    }, 0.92f);
+
     loadOrSynth(SfxId::KO, {"elim", "ko", "eliminated"}, {
         {Wave::SoftSaw,  523.25f, 1046.50f, 0.84f, 0.18f, 0.00f, 0.0015f, 1.5f, 0.7f, FilterMode::LowPass, 3400.0f, 0.75f, -0.25f},
         {Wave::Sine,     783.99f, 1567.98f, 0.88f, 0.24f, 0.04f, 0.0015f, 1.4f, 0.7f, FilterMode::None,    0.0f,    0.70f,  0.25f}
@@ -1128,6 +1169,38 @@ void AudioManager::playGarbageRise() {
 
 void AudioManager::playGarbageSmash() {
     playChunk(m_sfx[static_cast<size_t>(SfxId::GarbageSmash)], 0.96f);
+}
+
+void AudioManager::playDamageAlert() {
+    uint32_t now = SDL_GetTicks();
+    if (now - m_lastDamageAlertMs < 95) return;
+    m_lastDamageAlertMs = now;
+    playChunk(m_sfx[static_cast<size_t>(SfxId::DamageAlert)], 0.88f);
+}
+
+void AudioManager::playGarbageCancel(bool fullOffset) {
+    playChunk(m_sfx[static_cast<size_t>(fullOffset ? SfxId::Offset : SfxId::Counter)], 0.92f);
+}
+
+void AudioManager::playSurgeRelease(int surgeLines) {
+    playChunk(m_sfx[static_cast<size_t>(SfxId::SurgeFire)], 0.98f);
+    SfxId th = (surgeLines >= 8) ? SfxId::ThunderBig : SfxId::ThunderSmall;
+    playChunk(m_sfx[static_cast<size_t>(th)], 0.96f);
+}
+
+void AudioManager::playSpikeThunder(int attack) {
+    if (attack < 6) return;
+    SfxId th = (attack >= 10) ? SfxId::ThunderBig : SfxId::ThunderSmall;
+    playChunk(m_sfx[static_cast<size_t>(th)], 0.92f);
+}
+
+void AudioManager::playRankChange(bool promoted) {
+    playChunk(m_sfx[static_cast<size_t>(promoted ? SfxId::RankRaise : SfxId::RankLower)], 0.95f);
+}
+
+void AudioManager::playZenithFloorUp() {
+    playChunk(m_sfx[static_cast<size_t>(SfxId::ZenithWhirl)], 0.96f);
+    playChunk(m_sfx[static_cast<size_t>(SfxId::LevelUp)], 0.88f);
 }
 
 void AudioManager::playKO() {

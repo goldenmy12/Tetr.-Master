@@ -11,6 +11,7 @@
 #include "royale99.hpp"
 #include "ranking.hpp"
 #include "audio.hpp"
+#include "rumble.hpp"
 #include "storage.hpp"
 #include "renderer.hpp"
 
@@ -21,11 +22,11 @@ namespace {
 constexpr float SOLO_CELL_F = 26.0f;
 constexpr float VS_CELL_F = 24.0f;
 constexpr float ROYALE_CELL_F = 25.0f;
-constexpr int SETTINGS_ROW_COUNT = 26;
+constexpr int SETTINGS_ROW_COUNT = 34;
 constexpr int SETTINGS_VISIBLE_ROWS = 12;
 
 inline float getActiveCellSize(GameMode mode) {
-    if (mode == GameMode::VsBot) return VS_CELL_F;
+    if (mode == GameMode::VsBot || mode == GameMode::LocalVs2P) return VS_CELL_F;
     if (mode == GameMode::Royale99) return ROYALE_CELL_F;
     return SOLO_CELL_F;
 }
@@ -60,39 +61,84 @@ uint64_t extractSingleRemappableButton(uint64_t kDown) {
     return 0;
 }
 
+struct TouchInputState {
+    bool down = false;
+    bool justTapped = false;
+    int x = 0;
+    int y = 0;
+
+    void poll() {
+        HidTouchScreenState st{};
+        bool touchingNow = (hidGetTouchScreenStates(&st, 1) > 0) && (st.count > 0);
+        if (touchingNow) {
+            x = std::clamp(static_cast<int>(st.touches[0].x), 0, 1279);
+            y = std::clamp(static_cast<int>(st.touches[0].y), 0, 719);
+            justTapped = !down;
+            down = true;
+        } else {
+            justTapped = false;
+            down = false;
+        }
+    }
+};
+
 struct HandlingState {
     int dir = 0;
     double dasTimerMs = 0.0;
     double arrTimerMs = 0.0;
+    double dcdRemainingMs = 0.0;
     double sdfTimerMs = 0.0;
+    double accidentalHdLockoutMs = 0.0;
+    bool dasCharged = false;
     bool wallHitPlayed = false;
     bool wasOnGround = false;
+    bool stickLeftPrev = false;
+    bool stickRightPrev = false;
+    bool stickDownPrev = false;
     bool inDanger = false;
     bool hyperDanger = false;
     float warningCooldownSec = 0.0f;
     float hyperCooldownSec = 0.0f;
     int lastBlitzBeepSec = -1;
+    int lastZenithFloor = 1;
+    int lastFatigueStage = 0;
 
     void reset() {
         dir = 0;
         dasTimerMs = 0.0;
         arrTimerMs = 0.0;
+        dcdRemainingMs = 0.0;
         sdfTimerMs = 0.0;
+        accidentalHdLockoutMs = 0.0;
+        dasCharged = false;
         wallHitPlayed = false;
         wasOnGround = false;
+        stickLeftPrev = false;
+        stickRightPrev = false;
+        stickDownPrev = false;
         inDanger = false;
         hyperDanger = false;
         warningCooldownSec = 0.0f;
         hyperCooldownSec = 0.0f;
         lastBlitzBeepSec = -1;
+        lastZenithFloor = 1;
+        lastFatigueStage = 0;
     }
 
     void resetMovementOnly() {
         dir = 0;
         dasTimerMs = 0.0;
         arrTimerMs = 0.0;
+        dcdRemainingMs = 0.0;
         sdfTimerMs = 0.0;
+        dasCharged = false;
         wallHitPlayed = false;
+    }
+
+    void triggerDcdCut(const GameConfig& cfg) {
+        if (dasCharged && cfg.dcdMs > 0) {
+            dcdRemainingMs = static_cast<double>(cfg.dcdMs);
+        }
     }
 };
 
@@ -142,10 +188,15 @@ void finalizeMatchAndSave(const TetrisEngine& playerEngine,
                           const Royale99Sim& royale,
                           SaveRecords& rec,
                           const GameConfig& cfg,
+                          AudioManager& audio,
                           UiState& ui,
-                          bool wonVsBot) {
+                          bool wonVsMatch) {
     ui.newPersonalBest = false;
-    ui.playerWonMatch = wonVsBot;
+    ui.playerWonMatch = wonVsMatch;
+    ui.trDelta = 0;
+    ui.rankPromoted = false;
+    ui.rankDemoted = false;
+
     const auto& st = playerEngine.stats();
     bool changed = false;
 
@@ -167,7 +218,7 @@ void finalizeMatchAndSave(const TetrisEngine& playerEngine,
             ui.newPersonalBest = true;
             changed = true;
         }
-    } else if (playerEngine.mode() == GameMode::VsBot && wonVsBot) {
+    } else if (playerEngine.mode() == GameMode::VsBot && wonVsMatch) {
         rec.vsBotWins += 1;
         changed = true;
     } else if (playerEngine.mode() == GameMode::Royale99) {
@@ -176,15 +227,34 @@ void finalizeMatchAndSave(const TetrisEngine& playerEngine,
             ui.newPersonalBest = true;
             changed = true;
         }
+    } else if (playerEngine.mode() == GameMode::ZenithTower) {
+        if (st.altitudeM > rec.bestZenithAltitudeM) {
+            rec.bestZenithAltitudeM = st.altitudeM;
+            rec.bestZenithFloor = std::max(rec.bestZenithFloor, st.zenithFloor);
+            ui.newPersonalBest = true;
+            changed = true;
+        }
     }
 
-    // Evaluate C- to SS Run Rank & update weighted career TR
-    ui.lastRunRank = evaluateRunRank(playerEngine.mode(), completed, st, wonVsBot,
+    // Evaluate 18-Rank (D..X+) Run Rank & update weighted career TR
+    int prevRankIdx = trToRankIndex(rec.careerTr);
+    ui.lastRunRank = evaluateRunRank(playerEngine.mode(), completed, st, wonVsMatch,
                                      royale.playerPlacement(), royale.playerKos(), royale.difficulty());
-    int blendedTr = static_cast<int>(std::round(rec.careerTr * 0.72 + ui.lastRunRank.tr * 0.28));
-    if (blendedTr != rec.careerTr) {
-        rec.careerTr = std::clamp(blendedTr, 5000, 25000);
-        changed = true;
+    if (playerEngine.mode() != GameMode::LocalVs2P) {
+        int blendedTr = std::clamp(static_cast<int>(std::round(rec.careerTr * 0.74 + ui.lastRunRank.tr * 0.26)), 0, 25000);
+        ui.trDelta = blendedTr - rec.careerTr;
+        if (blendedTr != rec.careerTr) {
+            rec.careerTr = blendedTr;
+            changed = true;
+        }
+        int newRankIdx = trToRankIndex(rec.careerTr);
+        if (newRankIdx > prevRankIdx) {
+            ui.rankPromoted = true;
+            audio.playRankChange(true);
+        } else if (newRankIdx < prevRankIdx) {
+            ui.rankDemoted = true;
+            audio.playRankChange(false);
+        }
     }
 
     if (changed) {
@@ -192,48 +262,99 @@ void finalizeMatchAndSave(const TetrisEngine& playerEngine,
     }
 }
 
-void handlePlayerClear(TetrisEngine& playerEngine,
-                       BoardVisualFx& playerFx,
-                       TetrisEngine& botEngine,
-                       Royale99Sim& royale,
-                       HandlingState& handling,
-                       AudioManager& audio,
-                       const GameConfig& cfg,
-                       SaveRecords& rec,
-                       UiState& ui,
-                       const ClearEvent& ev) {
-    float cellF = getActiveCellSize(playerEngine.mode());
-    triggerLineClearFx(playerFx, ev, cfg.palette, cellF);
+void routeOutgoingAttack(TetrisEngine& targetEngine, int totalOutgoing, int surgeReleased) {
+    if (totalOutgoing <= 0) return;
+    if (surgeReleased > 0) {
+        int surgePortion = std::min(totalOutgoing, surgeReleased);
+        int normalPortion = totalOutgoing - surgePortion;
+        if (normalPortion > 0) {
+            targetEngine.addIncomingGarbage(normalPortion, GARBAGE_TRAVEL_DELAY_MS);
+        }
+        targetEngine.addIncomingSurge(surgePortion, GARBAGE_TRAVEL_DELAY_MS + 70.0);
+    } else {
+        targetEngine.addIncomingGarbage(totalOutgoing, GARBAGE_TRAVEL_DELAY_MS);
+    }
+}
 
-    if (ev.b2bBroken) audio.playB2BBreak();
-    if (ev.comboBroken) audio.playComboBreak();
+void handleHumanClear(int playerIdx,
+                      TetrisEngine& ownEngine,
+                      BoardVisualFx& ownFx,
+                      TetrisEngine& oppEngine,
+                      BoardVisualFx& oppFx,
+                      Royale99Sim& royale,
+                      HandlingState& handling,
+                      AudioManager& audio,
+                      SwitchRumble& rumble,
+                      const GameConfig& cfg,
+                      SaveRecords& rec,
+                      UiState& ui,
+                      const ClearEvent& ev) {
+    float cellF = getActiveCellSize(ownEngine.mode());
+    triggerLineClearFx(ownFx, ev, cfg.palette, cellF);
+
+    if (ev.surgeLinesReleased > 0) {
+        audio.playSurgeRelease(ev.surgeLinesReleased);
+    } else if (ev.b2bBroken) {
+        audio.playB2BBreak();
+    }
+    if (ev.comboBroken) {
+        audio.playComboBreak();
+    }
     if (ev.linesCleared > 0 || ev.spin != SpinKind::None) {
         audio.playLineClear(ev.linesCleared, ev.spin != SpinKind::None, ev.combo, ev.b2bCount, ev.isAllClear);
+        rumble.pulseClear(playerIdx, ev.linesCleared, ev.spin != SpinKind::None, ev.surgeLinesReleased, ev.isAllClear);
     }
-    if (ev.leveledUp && playerEngine.mode() == GameMode::Blitz) {
-        audio.playLevelUp();
-        playerFx.levelUpBannerTimer = 1.30f;
-        playerFx.levelUpNumber = playerEngine.stats().level;
+    if (ev.attack >= 6 && ev.surgeLinesReleased == 0) {
+        audio.playSpikeThunder(ev.attack);
     }
-    if (cfg.finesseFaultSfx && ev.finesseFault && playerEngine.mode() != GameMode::Dojo) {
+    if (ev.attackCanceled > 0) {
+        audio.playGarbageCancel(ev.attackOutgoing > 0);
+    }
+    if (ev.clutchClear) {
+        audio.playClutch();
+    }
+
+    if (ev.leveledUp) {
+        if (ownEngine.mode() == GameMode::Blitz) {
+            audio.playLevelUp();
+            ownFx.levelUpNumber = ownEngine.stats().level;
+            triggerBannerFx(ownFx, "LEVEL UP", "BLITZ LEVEL " + std::to_string(ownEngine.stats().level), 1.35f);
+        } else if (ownEngine.mode() == GameMode::ZenithTower && ev.floorReached > 0) {
+            handling.lastZenithFloor = ev.floorReached;
+            audio.playZenithFloorUp();
+            triggerBannerFx(ownFx, "FLOOR " + std::to_string(ev.floorReached),
+                            getZenithFloorName(ev.floorReached), 1.65f);
+        }
+    }
+
+    if (cfg.finesseFaultSfx && ev.finesseFault && ownEngine.mode() != GameMode::Dojo) {
         audio.playFinesseFault();
     }
     if (ev.garbageReceived > 0) {
         audio.playGarbageRise();
+        rumble.pulseGarbageRise(playerIdx, ev.garbageReceived);
     }
 
-    // Danger Zone / Hyperalert / Clutch evaluation
-    evaluateDangerZone(playerEngine, playerFx, handling, audio, ev.linesCleared);
+    evaluateDangerZone(ownEngine, ownFx, handling, audio, ev.linesCleared);
 
-    // Route outgoing attack to Bot or Mode 99 CPUs
+    // Route outgoing attack to Bot, Player 2, or Mode 99 CPUs (with 20F Travel Delay + Attack Beams!)
     if (ev.attackOutgoing > 0) {
-        if (playerEngine.mode() == GameMode::VsBot) {
-            botEngine.addIncomingGarbage(ev.attackOutgoing);
-        } else if (playerEngine.mode() == GameMode::Royale99) {
+        if (ownEngine.mode() == GameMode::VsBot || ownEngine.mode() == GameMode::LocalVs2P) {
+            routeOutgoingAttack(oppEngine, ev.attackOutgoing, ev.surgeLinesReleased);
+            audio.playDamageAlert();
+            if (playerIdx == 0) {
+                triggerAttackBeamFx(ownFx, 306.0f, 340.0f, 848.0f, 480.0f, ev.attackOutgoing, ev.surgeLinesReleased > 0);
+            } else {
+                triggerAttackBeamFx(ownFx, 974.0f, 340.0f, 180.0f, 480.0f, ev.attackOutgoing, ev.surgeLinesReleased > 0);
+            }
+        } else if (ownEngine.mode() == GameMode::Royale99) {
+            float targetX = (ev.attackOutgoing % 2 == 0) ? 160.0f : 1120.0f;
+            triggerAttackBeamFx(ownFx, 640.0f, 330.0f, targetX, 300.0f, ev.attackOutgoing, ev.surgeLinesReleased > 0);
             int kos = royale.applyPlayerAttack(ev.attackOutgoing);
             if (kos > 0) audio.playKO();
             if (royale.isFinished() && royale.playerPlacement() == 1) {
-                finalizeMatchAndSave(playerEngine, royale, rec, cfg, ui, true);
+                rumble.stopAll();
+                finalizeMatchAndSave(ownEngine, royale, rec, cfg, audio, ui, true);
                 ui.resultSlideElapsed = 0.0f;
                 audio.playResultsSequence(true, ui.newPersonalBest);
                 ui.screen = AppScreen::Result;
@@ -242,8 +363,8 @@ void handlePlayerClear(TetrisEngine& playerEngine,
         }
     }
 
-    if (playerEngine.mode() == GameMode::Dojo && playerEngine.dojoDrillCompleted()) {
-        uint32_t bit = (1u << (playerEngine.dojoIndex() % 31));
+    if (ownEngine.mode() == GameMode::Dojo && ownEngine.dojoDrillCompleted()) {
+        uint32_t bit = (1u << (ownEngine.dojoIndex() % 31));
         if ((rec.dojoMasteredMask & bit) == 0) {
             rec.dojoMasteredMask |= bit;
             writeSaveData(cfg, rec);
@@ -251,19 +372,364 @@ void handlePlayerClear(TetrisEngine& playerEngine,
         audio.playComplete();
     }
 
-    if (playerEngine.isFinished()) {
-        if (playerEngine.mode() == GameMode::Royale99 && playerEngine.isTopOut()) {
+    if (ownEngine.isFinished()) {
+        if (ownEngine.mode() == GameMode::Royale99 && ownEngine.isTopOut()) {
             royale.markPlayerEliminated();
         }
-        finalizeMatchAndSave(playerEngine, royale, rec, cfg, ui, false);
-        if (playerEngine.isTopOut()) {
-            triggerTopOutExplosion(playerFx, playerEngine, cellF);
+        // In Local 2P, if playerIdx==0 tops out, P2 won (playerWonMatch=false); if playerIdx==1 tops out, P1 won (playerWonMatch=true)!
+        bool p1Won = (ownEngine.mode() == GameMode::LocalVs2P) ? (playerIdx == 1) : false;
+        const TetrisEngine& rankRef = (playerIdx == 0) ? ownEngine : oppEngine;
+        finalizeMatchAndSave(rankRef, royale, rec, cfg, audio, ui, p1Won);
+        if (ownEngine.isTopOut()) {
+            triggerTopOutExplosion(ownFx, ownEngine, cellF);
             audio.playTopOutExplosion();
+            rumble.pulseTopOut(playerIdx);
             ui.screen = AppScreen::Dying;
         } else {
+            rumble.stopAll();
             ui.resultSlideElapsed = 0.0f;
             audio.playResultsSequence(true, ui.newPersonalBest);
             ui.screen = AppScreen::Result;
+        }
+    } else {
+        (void)oppFx;
+    }
+}
+
+void applyIrsIhsForHuman(TetrisEngine& engine,
+                         HandlingState& handling,
+                         AudioManager& audio,
+                         const GameConfig& cfg,
+                         u64 heldButtons) {
+    u64 holdMask = (engine.mode() == GameMode::Dojo || engine.mode() == GameMode::Royale99)
+        ? (cfg.bindings.hold & ~(HidNpadButton_ZL | HidNpadButton_ZR))
+        : cfg.bindings.hold;
+    if (holdMask == 0) holdMask = HidNpadButton_L | HidNpadButton_R;
+    holdMask |= HidNpadButton_AnySL;
+
+    bool holdHeld   = (heldButtons & holdMask) != 0;
+    bool cwHeld     = (heldButtons & cfg.bindings.rotateCW) != 0;
+    bool ccwHeld    = (heldButtons & cfg.bindings.rotateCCW) != 0;
+    bool rot180Held = (heldButtons & (cfg.bindings.rotate180 | HidNpadButton_AnySR)) != 0;
+
+    bool ihsTriggered = false;
+    bool irsTriggered = false;
+    engine.applyIrsIhs(holdHeld, cwHeld, ccwHeld, rot180Held, ihsTriggered, irsTriggered);
+    if (ihsTriggered) audio.playIhs();
+    if (irsTriggered) audio.playIrs();
+    handling.triggerDcdCut(cfg);
+}
+
+// Shared Season 2 TETR.IO Handling & Gravity step for Player 1 and Player 2!
+void stepHumanPlayer(int playerIdx,
+                     PadState& pad,
+                     u64 kDown,
+                     u64 kHeld,
+                     double dtMs,
+                     float dtSec,
+                     TetrisEngine& ownEngine,
+                     BoardVisualFx& ownFx,
+                     TetrisEngine& oppEngine,
+                     BoardVisualFx& oppFx,
+                     Royale99Sim& royale,
+                     HandlingState& handling,
+                     AudioManager& audio,
+                     SwitchRumble& rumble,
+                     const GameConfig& cfg,
+                     SaveRecords& rec,
+                     UiState& ui) {
+    if (ui.screen != AppScreen::Playing) return;
+
+    if (handling.warningCooldownSec > 0.0f) handling.warningCooldownSec = std::max(0.0f, handling.warningCooldownSec - dtSec);
+    if (handling.hyperCooldownSec > 0.0f) handling.hyperCooldownSec = std::max(0.0f, handling.hyperCooldownSec - dtSec);
+    if (handling.accidentalHdLockoutMs > 0.0) handling.accidentalHdLockoutMs = std::max(0.0, handling.accidentalHdLockoutMs - dtMs);
+    if (handling.dcdRemainingMs > 0.0) handling.dcdRemainingMs = std::max(0.0, handling.dcdRemainingMs - dtMs);
+
+    // Optional Left Analog Stick with strict angular cone (prevents accidental diagonal drops!)
+    bool stickLeftDown = false, stickRightDown = false, stickLeftHeld = false, stickRightHeld = false;
+    bool stickSoftDown = false, stickSoftHeld = false;
+    if (cfg.stickGameplay) {
+        HidAnalogStickState st = padGetStickPos(&pad, 0);
+        const int ax = std::abs(st.x);
+        const int ay = std::abs(st.y);
+        stickLeftHeld  = (st.x < -15500) && (ax * 10 > ay * 13);
+        stickRightHeld = (st.x >  15500) && (ax * 10 > ay * 13);
+        stickSoftHeld  = (st.y < -17500) && (ay * 10 > ax * 12);
+
+        stickLeftDown  = stickLeftHeld && !handling.stickLeftPrev;
+        stickRightDown = stickRightHeld && !handling.stickRightPrev;
+        stickSoftDown  = stickSoftHeld && !handling.stickDownPrev;
+
+        handling.stickLeftPrev  = stickLeftHeld;
+        handling.stickRightPrev = stickRightHeld;
+        handling.stickDownPrev  = stickSoftHeld;
+    } else {
+        handling.stickLeftPrev = handling.stickRightPrev = handling.stickDownPrev = false;
+    }
+
+    // Hold Piece (also supports lone Joy-Con SL)
+    u64 holdMask = (ownEngine.mode() == GameMode::Dojo || ownEngine.mode() == GameMode::Royale99)
+        ? (cfg.bindings.hold & ~(HidNpadButton_ZL | HidNpadButton_ZR))
+        : cfg.bindings.hold;
+    if (holdMask == 0) holdMask = HidNpadButton_L | HidNpadButton_R;
+    holdMask |= HidNpadButton_AnySL;
+
+    if (kDown & holdMask) {
+        ownEngine.registerInputKey();
+        if (ownEngine.holdPiece()) {
+            audio.playHold();
+            handling.triggerDcdCut(cfg);
+            handling.wallHitPlayed = false;
+        }
+    }
+
+    // Rotations (CW / CCW / 180° SRS+ + lone Joy-Con SR for 180°) with DCD cut!
+    if (kDown & cfg.bindings.rotateCW) {
+        ownEngine.registerInputKey();
+        auto r = ownEngine.rotate(RotationDir::CW);
+        if (r.rotated) {
+            handling.triggerDcdCut(cfg);
+            audio.playRotate(false, r.isSpinSlot);
+            if (r.isSpinSlot) {
+                triggerSpinSlotFx(ownFx);
+                rumble.pulseSpinSlot(playerIdx);
+            }
+        }
+    }
+    if (kDown & cfg.bindings.rotateCCW) {
+        ownEngine.registerInputKey();
+        auto r = ownEngine.rotate(RotationDir::CCW);
+        if (r.rotated) {
+            handling.triggerDcdCut(cfg);
+            audio.playRotate(false, r.isSpinSlot);
+            if (r.isSpinSlot) {
+                triggerSpinSlotFx(ownFx);
+                rumble.pulseSpinSlot(playerIdx);
+            }
+        }
+    }
+    if (kDown & (cfg.bindings.rotate180 | HidNpadButton_AnySR)) {
+        ownEngine.registerInputKey();
+        auto r = ownEngine.rotate(RotationDir::Rot180);
+        if (r.rotated) {
+            handling.triggerDcdCut(cfg);
+            audio.playRotate(true, r.isSpinSlot);
+            if (r.isSpinSlot) {
+                triggerSpinSlotFx(ownFx);
+                rumble.pulseSpinSlot(playerIdx);
+            }
+        }
+    }
+
+    // Horizontal Movement with Official TETR.IO Precision DAS / ARR / DCD (1st auto-repeat fires AT DAS!)
+    const bool leftDown  = ((kDown & cfg.bindings.moveLeft) != 0) || stickLeftDown;
+    const bool rightDown = ((kDown & cfg.bindings.moveRight) != 0) || stickRightDown;
+    const bool leftHeld  = ((kHeld & cfg.bindings.moveLeft) != 0) || stickLeftHeld;
+    const bool rightHeld = ((kHeld & cfg.bindings.moveRight) != 0) || stickRightHeld;
+
+    auto onFreshDirectionTap = [&](int newDir) {
+        ownEngine.registerInputKey();
+        bool changedDir = (handling.dir != 0 && handling.dir != newDir);
+        handling.dir = newDir;
+        if (cfg.cancelDasOnDirChange || !changedDir) {
+            handling.dasTimerMs = 0.0;
+            handling.dasCharged = false;
+            handling.arrTimerMs = 0.0;
+        }
+        handling.dcdRemainingMs = 0.0;
+        handling.wallHitPlayed = false;
+        if (ownEngine.moveHorizontal(newDir)) {
+            audio.playMove();
+        } else {
+            triggerWallBumpFx(ownFx, newDir);
+            audio.playWallHit();
+            handling.wallHitPlayed = true;
+        }
+    };
+
+    if (leftDown) {
+        onFreshDirectionTap(-1);
+    } else if (rightDown) {
+        onFreshDirectionTap(1);
+    }
+
+    if (handling.dir == -1 && !leftHeld) {
+        handling.dir = rightHeld ? 1 : 0;
+        if (handling.dir == 0 || cfg.cancelDasOnDirChange) {
+            handling.dasTimerMs = 0.0;
+            handling.dasCharged = false;
+            handling.arrTimerMs = 0.0;
+        }
+        handling.wallHitPlayed = false;
+    } else if (handling.dir == 1 && !rightHeld) {
+        handling.dir = leftHeld ? -1 : 0;
+        if (handling.dir == 0 || cfg.cancelDasOnDirChange) {
+            handling.dasTimerMs = 0.0;
+            handling.dasCharged = false;
+            handling.arrTimerMs = 0.0;
+        }
+        handling.wallHitPlayed = false;
+    }
+
+    if (handling.dir != 0) {
+        handling.dasTimerMs += dtMs;
+        if (!handling.dasCharged && handling.dasTimerMs >= static_cast<double>(cfg.dasMs)) {
+            handling.dasCharged = true;
+            // Official TETR.IO: first auto-repeat step triggers immediately at DAS (not DAS + ARR)!
+            double excessMs = handling.dasTimerMs - static_cast<double>(cfg.dasMs);
+            handling.arrTimerMs = static_cast<double>(cfg.arrMs) + excessMs;
+        } else if (handling.dasCharged && handling.dcdRemainingMs <= 0.0) {
+            handling.arrTimerMs += dtMs;
+        }
+
+        if (handling.dasCharged && handling.dcdRemainingMs <= 0.0) {
+            if (cfg.arrMs == 0) {
+                int moved = ownEngine.moveToWall(handling.dir);
+                if (moved > 0) audio.playMove();
+                if (!handling.wallHitPlayed) {
+                    triggerWallBumpFx(ownFx, handling.dir);
+                    audio.playWallHit();
+                    handling.wallHitPlayed = true;
+                }
+            } else {
+                double arrStep = static_cast<double>(cfg.arrMs);
+                while (handling.arrTimerMs >= arrStep) {
+                    handling.arrTimerMs -= arrStep;
+                    if (ownEngine.moveHorizontal(handling.dir)) {
+                        audio.playMove();
+                    } else {
+                        if (!handling.wallHitPlayed) {
+                            triggerWallBumpFx(ownFx, handling.dir);
+                            audio.playWallHit();
+                            handling.wallHitPlayed = true;
+                        }
+                        handling.arrTimerMs = 0.0;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Soft Drop (SDF 5x..40x + Infinity 20G)
+    if ((kDown & cfg.bindings.softDrop) || stickSoftDown) {
+        ownEngine.registerInputKey();
+    }
+    if ((kHeld & cfg.bindings.softDrop) || stickSoftHeld) {
+        if (cfg.sdf >= 41) {
+            int dropped = ownEngine.softDropInstant();
+            if (dropped > 0) {
+                audio.playSoftDrop();
+                triggerSoftDropBumpFx(ownFx, 62.0f);
+            }
+        } else {
+            float baseG = std::max(0.05f, ownEngine.getEffectiveGravity(cfg.gravityG));
+            double sdCellsPerFrame = static_cast<double>(baseG) * static_cast<double>(cfg.sdf);
+            handling.sdfTimerMs += sdCellsPerFrame * (dtMs / (1000.0 / 60.0));
+            bool steppedAny = false;
+            while (handling.sdfTimerMs >= 1.0) {
+                handling.sdfTimerMs -= 1.0;
+                if (ownEngine.softDropStep()) {
+                    steppedAny = true;
+                } else {
+                    handling.sdfTimerMs = 0.0;
+                    break;
+                }
+            }
+            if (steppedAny) {
+                audio.playSoftDrop();
+                if (ownEngine.isOnGround()) {
+                    triggerSoftDropBumpFx(ownFx, 42.0f);
+                }
+            }
+        }
+    } else {
+        handling.sdfTimerMs = 0.0;
+    }
+
+    // Hard Drop (with Official TETR.IO Prevent Accidental Hard Drops window!)
+    if ((kDown & cfg.bindings.hardDrop) && handling.accidentalHdLockoutMs <= 0.0) {
+        ownEngine.registerInputKey();
+        HardDropResult drop = ownEngine.hardDrop();
+        audio.playHardDrop();
+        rumble.pulseHardDrop(playerIdx);
+        triggerHardDropFx(ownFx, drop, cfg.palette, getActiveCellSize(ownEngine.mode()));
+        handleHumanClear(playerIdx, ownEngine, ownFx, oppEngine, oppFx, royale,
+                         handling, audio, rumble, cfg, rec, ui, drop.clearEvent);
+        if (ui.screen == AppScreen::Playing) {
+            applyIrsIhsForHuman(ownEngine, handling, audio, cfg, kHeld);
+            handling.wasOnGround = ownEngine.isOnGround();
+            handling.wallHitPlayed = false;
+        }
+    }
+
+    // Advance Gravity / Lock Delay / Garbage Travel / Blitz & Zenith Timers
+    if (ui.screen == AppScreen::Playing) {
+        bool autoLocked = false;
+        ClearEvent autoClear{};
+        ownEngine.advanceTime(dtMs, cfg.gravityG, autoLocked, autoClear);
+
+        // Check passive Zenith Tower Floor-Up or Fatigue transitions during advanceTime
+        if (ownEngine.mode() == GameMode::ZenithTower) {
+            int curFloor = ownEngine.stats().zenithFloor;
+            if (curFloor > handling.lastZenithFloor) {
+                handling.lastZenithFloor = curFloor;
+                audio.playZenithFloorUp();
+                triggerBannerFx(ownFx, "FLOOR " + std::to_string(curFloor), getZenithFloorName(curFloor), 1.65f);
+            }
+            int curFatigue = ownEngine.stats().fatigueStage;
+            if (curFatigue > handling.lastFatigueStage) {
+                handling.lastFatigueStage = curFatigue;
+                audio.playWarning(true);
+                rumble.pulseGarbageRise(playerIdx, 4);
+                triggerBannerFx(ownFx, "FATIGUE!", "PERMANENT TOWER PRESSURE INCREASED", 1.80f);
+            }
+        }
+
+        if (autoLocked) {
+            if (cfg.preventAccidentalHardDrop) {
+                handling.accidentalHdLockoutMs = ACCIDENTAL_HD_WINDOW_MS;
+            }
+            audio.playPieceLock();
+            triggerLockFlashFx(ownFx, autoClear.lockedCells);
+            triggerSoftDropBumpFx(ownFx, 130.0f);
+            handleHumanClear(playerIdx, ownEngine, ownFx, oppEngine, oppFx, royale,
+                             handling, audio, rumble, cfg, rec, ui, autoClear);
+            if (ui.screen == AppScreen::Playing) {
+                applyIrsIhsForHuman(ownEngine, handling, audio, cfg, kHeld);
+                handling.wasOnGround = ownEngine.isOnGround();
+                handling.wallHitPlayed = false;
+            }
+        } else if (ownEngine.isFinished()) {
+            if (ownEngine.isTopOut()) {
+                if (ownEngine.mode() == GameMode::Royale99) royale.markPlayerEliminated();
+                bool p1Won = (ownEngine.mode() == GameMode::LocalVs2P) ? (playerIdx == 1) : false;
+                finalizeMatchAndSave((playerIdx == 0) ? ownEngine : oppEngine, royale, rec, cfg, audio, ui, p1Won);
+                triggerTopOutExplosion(ownFx, ownEngine, getActiveCellSize(ownEngine.mode()));
+                audio.playTopOutExplosion();
+                rumble.pulseTopOut(playerIdx);
+                ui.screen = AppScreen::Dying;
+            } else {
+                rumble.stopAll();
+                finalizeMatchAndSave(ownEngine, royale, rec, cfg, audio, ui, false);
+                ui.resultSlideElapsed = 0.0f;
+                audio.playResultsSequence(true, ui.newPersonalBest);
+                ui.screen = AppScreen::Result;
+            }
+        } else {
+            bool onGroundNow = ownEngine.isOnGround();
+            if (onGroundNow && !handling.wasOnGround) {
+                audio.playFloorHit();
+            }
+            handling.wasOnGround = onGroundNow;
+
+            if (ownEngine.mode() == GameMode::Blitz) {
+                int secLeft = static_cast<int>(std::ceil(ownEngine.stats().timeRemainingMs / 1000.0));
+                if (secLeft >= 1 && secLeft <= 10 && secLeft != handling.lastBlitzBeepSec) {
+                    handling.lastBlitzBeepSec = secLeft;
+                    audio.playTimerTick(secLeft <= 3);
+                }
+            }
         }
     }
 }
@@ -274,27 +740,39 @@ int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
-    // 0. Mount optional embedded RomFS (official .ogg SFX bundled inside .nro when built from project repo)
+    // 0. Mount embedded RomFS (official .ogg SFX bundled 100% offline inside .nro)
     bool romfsMounted = R_SUCCEEDED(romfsInit());
 
-    // 1. Modern libnx Pad API (Npad Standard: Handheld + Pro Controller + Dual Joy-Con)
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    PadState pad{};
-    padInitializeDefault(&pad);
+    // 1. Modern libnx Input: 2 Controllers (Handheld + Pro + Dual/Single Horizontal Joy-Con) + Touch + HD Rumble!
+    padConfigureInput(2, HidNpadStyleSet_NpadStandard);
+    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
+    hidInitializeTouchScreen();
+
+    PadState padP1{};
+    PadState padP2{};
+    padInitializeDefault(&padP1);
+    padInitialize(&padP2, HidNpadIdType_No2);
 
     // 2. Load persistent settings & records from sdmc:/switch/tetrio-nx/save.cfg
     GameConfig cfg{};
     SaveRecords rec{};
     loadSaveData(cfg, rec);
 
-    // 3. Initialize SDL2 Video + Switch Shared Font Renderer
+    // 3. Initialize Switch HD Rumble
+    SwitchRumble rumble;
+    rumble.init();
+    rumble.setIntensity(cfg.rumbleIntensity);
+
+    // 4. Initialize SDL2 Video + Switch Shared Font Renderer
     SwitchRenderer renderer;
     if (!renderer.init()) {
+        rumble.stopAll();
         renderer.shutdown();
+        if (romfsMounted) romfsExit();
         return 1;
     }
 
-    // 4. Initialize 100% Offline SDL2_mixer (Local SD Card Music + Procedural PCM SFX)
+    // 5. Initialize 100% Offline SDL2_mixer (Local SD Card Music + RomFS / Procedural PCM SFX)
     AudioManager audio;
     audio.setSfxVolume(cfg.sfxVolume);
     audio.setMusicVolume(cfg.musicVolume);
@@ -302,44 +780,40 @@ int main(int argc, char** argv) {
     audio.setShuffle(cfg.musicShuffle);
     audio.init(MUSIC_DIR_PATH);
 
-    // 5. Core Engines (Player, Aggressive Bot, Mode 99)
+    // 6. Core Engines (Player 1, Bot / Player 2, Mode 99)
     TetrisEngine playerEngine;
     TetrisEngine botEngine;
     BoardVisualFx playerFx{};
     BoardVisualFx botFx{};
     Royale99Sim royale;
-    HandlingState handling{};
+    HandlingState handlingP1{};
+    HandlingState handlingP2{};
+    TouchInputState touch{};
     UiState ui{};
     double botMoveTimerMs = 0.0;
 
-    auto applyIrsIhsForPlayer = [&](u64 heldButtons) {
-        u64 holdMask = (playerEngine.mode() == GameMode::Dojo || playerEngine.mode() == GameMode::Royale99)
-            ? (cfg.bindings.hold & ~(HidNpadButton_ZL | HidNpadButton_ZR))
-            : cfg.bindings.hold;
-        if (holdMask == 0) holdMask = HidNpadButton_L | HidNpadButton_R;
-
-        bool holdHeld   = (heldButtons & holdMask) != 0;
-        bool cwHeld     = (heldButtons & cfg.bindings.rotateCW) != 0;
-        bool ccwHeld    = (heldButtons & cfg.bindings.rotateCCW) != 0;
-        bool rot180Held = (heldButtons & cfg.bindings.rotate180) != 0;
-
-        bool ihsTriggered = false;
-        bool irsTriggered = false;
-        playerEngine.applyIrsIhs(holdHeld, cwHeld, ccwHeld, rot180Held, ihsTriggered, irsTriggered);
-        if (ihsTriggered) audio.playIhs();
-        if (irsTriggered) audio.playIrs();
+    auto syncEngineMechanics = [&]() {
+        playerEngine.setMechanicsConfig(cfg.spinRule, cfg.b2bCharging, cfg.stride7Bag, cfg.zenithMods);
+        botEngine.setMechanicsConfig(cfg.spinRule, cfg.b2bCharging, cfg.stride7Bag, 0);
     };
+    syncEngineMechanics();
 
     auto startRun = [&](GameMode mode, int dojoIdx = 0) {
+        syncEngineMechanics();
         uint32_t seed = static_cast<uint32_t>(SDL_GetPerformanceCounter() & 0xFFFFFFFFu);
         playerEngine.reset(mode, seed, dojoIdx);
         playerFx = BoardVisualFx{};
         botFx = BoardVisualFx{};
         playerFx.boardAppearProgress = 0.0f;
         botFx.boardAppearProgress = 0.0f;
-        handling.reset();
+        handlingP1.reset();
+        handlingP2.reset();
+        rumble.stopAll();
         ui.newPersonalBest = false;
         ui.playerWonMatch = false;
+        ui.trDelta = 0;
+        ui.rankPromoted = false;
+        ui.rankDemoted = false;
         ui.botLastAction.clear();
         ui.countdownTimerSec = 0.0f;
         ui.countdownLastStep = 3;
@@ -349,6 +823,9 @@ int main(int argc, char** argv) {
 
         if (mode == GameMode::VsBot) {
             botEngine.reset(GameMode::VsBot, seed ^ 0x5A5A1337u, 0);
+        } else if (mode == GameMode::LocalVs2P) {
+            // Fair competitive 1v1: identical 7-bag seed for both local players!
+            botEngine.reset(GameMode::LocalVs2P, seed, 0);
         } else if (mode == GameMode::Royale99) {
             royale.reset(cfg.royaleDifficulty, seed ^ 0x99991234u);
         }
@@ -368,34 +845,111 @@ int main(int argc, char** argv) {
             if (sdlEv.type == SDL_QUIT) running = false;
         }
 
-        // Sync 720p Handheld <-> 1080p Docked live & auto-advance local SD music
         renderer.syncOperationMode();
         audio.update();
 
-        // Modern libnx Pad Poll
-        padUpdate(&pad);
-        const u64 kDown = padGetButtonsDown(&pad);
-        const u64 kHeld = padGetButtons(&pad);
+        // Poll Player 1, Player 2, and Handheld Touch Screen
+        padUpdate(&padP1);
+        padUpdate(&padP2);
+        touch.poll();
 
-        // Precise clamped delta time
+        const u64 kDown = padGetButtonsDown(&padP1);
+        const u64 kHeld = padGetButtons(&padP1);
+        const u64 kDownP2 = padGetButtonsDown(&padP2);
+        const u64 kHeldP2 = padGetButtons(&padP2);
+        const u64 menuDown = kDown | kDownP2;
+
         uint64_t nowCounter = SDL_GetPerformanceCounter();
         double dtMs = (static_cast<double>(nowCounter - lastCounter) * 1000.0) / perfFreq;
         lastCounter = nowCounter;
         dtMs = std::clamp(dtMs, 0.1, 50.0);
         float dtSec = static_cast<float>(dtMs / 1000.0);
         animTimeSec += dtSec;
+        rumble.update(dtSec);
 
-        const bool navUp    = (kDown & (HidNpadButton_Up | HidNpadButton_StickLUp)) != 0;
-        const bool navDown  = (kDown & (HidNpadButton_Down | HidNpadButton_StickLDown)) != 0;
-        const bool navLeft  = (kDown & (HidNpadButton_Left | HidNpadButton_StickLLeft)) != 0;
-        const bool navRight = (kDown & (HidNpadButton_Right | HidNpadButton_StickLRight)) != 0;
+        const bool navUp    = (menuDown & (HidNpadButton_Up | HidNpadButton_StickLUp)) != 0;
+        const bool navDown  = (menuDown & (HidNpadButton_Down | HidNpadButton_StickLDown)) != 0;
+        const bool navLeft  = (menuDown & (HidNpadButton_Left | HidNpadButton_StickLLeft)) != 0;
+        const bool navRight = (menuDown & (HidNpadButton_Right | HidNpadButton_StickLRight)) != 0;
 
         // ====================================================================
-        // SCREEN: TITLE MENU (HOME / MULTIPLAYER / SOLO SUBVIEWS)
+        // SCREEN: TITLE MENU (HOME / MULTIPLAYER / SOLO + CAPACITIVE TOUCH!)
         // ====================================================================
         if (ui.screen == AppScreen::Title) {
-            const int itemCount = (ui.titleView == TitleSubView::Multiplayer) ? 2 : 4;
+            const int itemCount = (ui.titleView == TitleSubView::Home) ? 4
+                                : (ui.titleView == TitleSubView::Multiplayer) ? 3 : 5;
             if (ui.titleCursor >= itemCount) ui.titleCursor = 0;
+
+            bool confirmTriggered = (menuDown & HidNpadButton_A) != 0;
+
+            // Touch Screen interaction on Handheld Title Screen (1280x720 1:1 logical coords)
+            if (touch.justTapped) {
+                if (ui.titleView != TitleSubView::Home && touch.x >= 28 && touch.x <= 158 && touch.y >= 76 && touch.y <= 112) {
+                    ui.titleView = TitleSubView::Home;
+                    ui.titleCursor = 0;
+                    audio.playMenuBack();
+                } else if (touch.x >= 678 && touch.x <= 1254 && touch.y >= 578 && touch.y <= 650) {
+                    if (touch.x < 870) {
+                        audio.nextTrack();
+                        audio.playMenuMove();
+                    } else if (touch.x < 1060) {
+                        cfg.musicShuffle = !cfg.musicShuffle;
+                        audio.setShuffle(cfg.musicShuffle);
+                        writeSaveData(cfg, rec);
+                        audio.playMenuConfirm();
+                    } else {
+                        cfg.musicEnabled = !cfg.musicEnabled;
+                        audio.setMusicEnabled(cfg.musicEnabled);
+                        writeSaveData(cfg, rec);
+                        audio.playMenuConfirm();
+                    }
+                } else if (touch.y >= 668 && touch.x >= 880 && touch.x < 1090) {
+                    ui.settingsReturnScreen = AppScreen::Title;
+                    ui.screen = AppScreen::Settings;
+                    audio.playMenuConfirm();
+                } else if (touch.x >= 186) {
+                    if (ui.titleView == TitleSubView::Home) {
+                        for (int i = 0; i < 4; ++i) {
+                            int ry = 144 + i * 100;
+                            if (touch.y >= ry && touch.y <= ry + 84) {
+                                ui.titleCursor = i;
+                                confirmTriggered = true;
+                            }
+                        }
+                    } else if (ui.titleView == TitleSubView::Multiplayer) {
+                        if (touch.y >= 126 && touch.y <= 202) { ui.titleCursor = 0; confirmTriggered = true; }
+                        else if (touch.y >= 206 && touch.y <= 244 && touch.x >= 560) {
+                            int di = std::clamp((touch.x - 560) / 116, 0, 4);
+                            cfg.royaleDifficulty = static_cast<RoyaleDifficulty>(di);
+                            writeSaveData(cfg, rec);
+                            audio.playMenuMove();
+                        } else if (touch.y >= 258 && touch.y <= 334) { ui.titleCursor = 1; confirmTriggered = true; }
+                        else if (touch.y >= 338 && touch.y <= 376 && touch.x >= 560) {
+                            int bi = std::clamp((touch.x - 560) / 144, 0, 3);
+                            cfg.botDifficulty = static_cast<BotDifficulty>(bi);
+                            writeSaveData(cfg, rec);
+                            audio.playMenuMove();
+                        } else if (touch.y >= 392 && touch.y <= 474) { ui.titleCursor = 2; confirmTriggered = true; }
+                    } else {
+                        if (touch.y >= 124 && touch.y <= 194) { ui.titleCursor = 0; confirmTriggered = true; }
+                        else if (touch.y >= 196 && touch.y <= 232 && touch.x >= 420) {
+                            int mi = std::clamp((touch.x - 420) / 104, 0, 7);
+                            ui.zenithModCursor = mi;
+                            cfg.zenithMods ^= static_cast<uint16_t>(1u << mi);
+                            writeSaveData(cfg, rec);
+                            audio.playMenuConfirm();
+                        } else {
+                            for (int i = 1; i < 5; ++i) {
+                                int ry = 240 + (i - 1) * 82;
+                                if (touch.y >= ry && touch.y <= ry + 72) {
+                                    ui.titleCursor = i;
+                                    confirmTriggered = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             if (navUp) {
                 ui.titleCursor = (ui.titleCursor + itemCount - 1) % itemCount;
@@ -416,35 +970,44 @@ int main(int argc, char** argv) {
                     writeSaveData(cfg, rec);
                     audio.playMenuMove();
                 }
-            } else if (kDown & HidNpadButton_B) {
+            } else if ((navLeft || navRight) && ui.titleView == TitleSubView::Solo && ui.titleCursor == 0) {
+                int delta = navRight ? 1 : -1;
+                ui.zenithModCursor = (ui.zenithModCursor + 8 + delta) % 8;
+                audio.playMenuMove();
+            } else if ((menuDown & (HidNpadButton_ZL | HidNpadButton_ZR)) &&
+                       ui.titleView == TitleSubView::Solo && ui.titleCursor == 0) {
+                cfg.zenithMods ^= static_cast<uint16_t>(1u << ui.zenithModCursor);
+                writeSaveData(cfg, rec);
+                audio.playMenuConfirm();
+            } else if (menuDown & HidNpadButton_B) {
                 if (ui.titleView != TitleSubView::Home) {
                     ui.titleView = TitleSubView::Home;
                     ui.titleCursor = 0;
                     audio.playMenuBack();
                 }
-            } else if (kDown & HidNpadButton_L) {
+            } else if (menuDown & HidNpadButton_L) {
                 audio.prevTrack();
                 audio.playMenuMove();
-            } else if (kDown & HidNpadButton_R) {
+            } else if (menuDown & HidNpadButton_R) {
                 audio.nextTrack();
                 audio.playMenuMove();
-            } else if (kDown & HidNpadButton_X) {
+            } else if (menuDown & HidNpadButton_X) {
                 cfg.musicShuffle = !cfg.musicShuffle;
                 audio.setShuffle(cfg.musicShuffle);
                 writeSaveData(cfg, rec);
                 audio.playMenuConfirm();
-            } else if (kDown & HidNpadButton_Y) {
+            } else if (menuDown & HidNpadButton_Y) {
                 cfg.musicEnabled = !cfg.musicEnabled;
                 audio.setMusicEnabled(cfg.musicEnabled);
                 writeSaveData(cfg, rec);
                 audio.playMenuConfirm();
-            } else if (kDown & HidNpadButton_Plus) {
+            } else if (menuDown & HidNpadButton_Plus) {
                 ui.settingsReturnScreen = AppScreen::Title;
                 ui.screen = AppScreen::Settings;
                 audio.playMenuConfirm();
-            } else if (kDown & HidNpadButton_Minus) {
+            } else if (menuDown & HidNpadButton_Minus) {
                 running = false;
-            } else if (kDown & HidNpadButton_A) {
+            } else if (confirmTriggered) {
                 audio.playMenuConfirm();
                 if (ui.titleView == TitleSubView::Home) {
                     switch (ui.titleCursor) {
@@ -466,21 +1029,47 @@ int main(int argc, char** argv) {
                     }
                 } else if (ui.titleView == TitleSubView::Multiplayer) {
                     if (ui.titleCursor == 0) startRun(GameMode::Royale99);
-                    else startRun(GameMode::VsBot);
+                    else if (ui.titleCursor == 1) startRun(GameMode::VsBot);
+                    else startRun(GameMode::LocalVs2P);
                 } else {
                     switch (ui.titleCursor) {
-                        case 0: startRun(GameMode::Sprint40); break;
-                        case 1: startRun(GameMode::Blitz); break;
-                        case 2: startRun(GameMode::Zen); break;
-                        case 3: startRun(GameMode::AllClear); break;
+                        case 0: startRun(GameMode::ZenithTower); break;
+                        case 1: startRun(GameMode::Sprint40); break;
+                        case 2: startRun(GameMode::Blitz); break;
+                        case 3: startRun(GameMode::Zen); break;
+                        case 4: startRun(GameMode::AllClear); break;
                     }
                 }
             }
         }
         // ====================================================================
-        // SCREEN: PAUSE OVERLAY (WITH QUICK LOCAL MUSIC & VOLUME CONTROLS)
+        // SCREEN: PAUSE OVERLAY (WITH TOUCH + QUICK LOCAL MUSIC & VOLUMES)
         // ====================================================================
         else if (ui.screen == AppScreen::Paused) {
+            bool pauseActivate = (menuDown & HidNpadButton_A) != 0;
+
+            if (touch.down && touch.x >= 344 && touch.x <= 936) {
+                for (int i = 0; i < 9; ++i) {
+                    int ry = 166 + i * 46;
+                    if (touch.y >= ry && touch.y <= ry + 40) {
+                        ui.pauseCursor = i;
+                        if ((i == 4 || i == 5) && touch.x >= 690 && touch.x <= 840) {
+                            int pct = std::clamp(((touch.x - 690) * 100) / 150, 0, 100);
+                            if (i == 4 && pct != cfg.musicVolume) {
+                                cfg.musicVolume = pct;
+                                audio.setMusicVolume(cfg.musicVolume);
+                            } else if (i == 5 && pct != cfg.sfxVolume) {
+                                cfg.sfxVolume = pct;
+                                audio.setSfxVolume(cfg.sfxVolume);
+                                audio.playVolBlip();
+                            }
+                        } else if (touch.justTapped) {
+                            pauseActivate = true;
+                        }
+                    }
+                }
+            }
+
             if (navUp) {
                 ui.pauseCursor = (ui.pauseCursor + 8) % 9;
                 audio.playMenuMove();
@@ -508,16 +1097,19 @@ int main(int argc, char** argv) {
                     writeSaveData(cfg, rec);
                     audio.playVolBlip();
                 }
-            } else if (kDown & (HidNpadButton_B | cfg.bindings.pause)) {
+            } else if (menuDown & (HidNpadButton_B | cfg.bindings.pause)) {
+                writeSaveData(cfg, rec);
                 ui.screen = AppScreen::Playing;
-                handling.resetMovementOnly();
+                handlingP1.resetMovementOnly();
+                handlingP2.resetMovementOnly();
                 audio.playPauseContinue();
-            } else if (kDown & HidNpadButton_A) {
+            } else if (pauseActivate) {
                 switch (ui.pauseCursor) {
                     case 0:
                         audio.playPauseContinue();
                         ui.screen = AppScreen::Playing;
-                        handling.resetMovementOnly();
+                        handlingP1.resetMovementOnly();
+                        handlingP2.resetMovementOnly();
                         break;
                     case 1:
                         audio.playPauseRetry();
@@ -553,23 +1145,23 @@ int main(int argc, char** argv) {
             }
         }
         // ====================================================================
-        // SCREEN: SETTINGS, AUDIO OFFLINE & BUTTON REMAPPING
+        // SCREEN: SETTINGS (FRAMES+MS HANDLING, S2 RULES, HD RUMBLE, REMAPS & TOUCH)
         // ====================================================================
         else if (ui.screen == AppScreen::Settings) {
             if (ui.awaitingRemap) {
-                uint64_t pressed = extractSingleRemappableButton(kDown);
+                uint64_t pressed = extractSingleRemappableButton(menuDown);
                 if (pressed != 0) {
                     switch (ui.remapActionIdx) {
-                        case 15: cfg.bindings.moveLeft  = pressed; break;
-                        case 16: cfg.bindings.moveRight = pressed; break;
-                        case 17: cfg.bindings.softDrop  = pressed; break;
-                        case 18: cfg.bindings.hardDrop  = pressed; break;
-                        case 19: cfg.bindings.rotateCW  = pressed; break;
-                        case 20: cfg.bindings.rotateCCW = pressed; break;
-                        case 21: cfg.bindings.rotate180 = pressed; break;
-                        case 22: cfg.bindings.hold      = pressed; break;
-                        case 23: cfg.bindings.restart   = pressed; break;
-                        case 24: cfg.bindings.pause     = pressed; break;
+                        case 23: cfg.bindings.moveLeft  = pressed; break;
+                        case 24: cfg.bindings.moveRight = pressed; break;
+                        case 25: cfg.bindings.softDrop  = pressed; break;
+                        case 26: cfg.bindings.hardDrop  = pressed; break;
+                        case 27: cfg.bindings.rotateCW  = pressed; break;
+                        case 28: cfg.bindings.rotateCCW = pressed; break;
+                        case 29: cfg.bindings.rotate180 = pressed; break;
+                        case 30: cfg.bindings.hold      = pressed; break;
+                        case 31: cfg.bindings.restart   = pressed; break;
+                        case 32: cfg.bindings.pause     = pressed; break;
                         default: break;
                     }
                     ui.awaitingRemap = false;
@@ -578,6 +1170,45 @@ int main(int argc, char** argv) {
                     audio.playMenuConfirm();
                 }
             } else {
+                bool rowTapToggle = false;
+                if (touch.justTapped && touch.y >= 660) {
+                    syncEngineMechanics();
+                    writeSaveData(cfg, rec);
+                    ui.screen = ui.settingsReturnScreen;
+                    audio.playMenuBack();
+                    continue;
+                }
+                if (touch.down && touch.x >= 68 && touch.x <= 1212) {
+                    for (int i = 0; i < SETTINGS_VISIBLE_ROWS; ++i) {
+                        int idx = ui.settingsScroll + i;
+                        if (idx >= SETTINGS_ROW_COUNT) break;
+                        int ry = 96 + i * 46;
+                        if (touch.y >= ry && touch.y <= ry + 40) {
+                            ui.settingsCursor = idx;
+                            if (touch.x >= 780 && touch.x <= 970) {
+                                float r = std::clamp((touch.x - 780) / 190.0f, 0.0f, 1.0f);
+                                if (idx == 0) cfg.dasMs = std::clamp(17 + static_cast<int>(std::round(r * 316.0f)), 17, 333);
+                                else if (idx == 1) cfg.arrMs = std::clamp(static_cast<int>(std::round(r * 83.0f)), 0, 83);
+                                else if (idx == 2) cfg.dcdMs = std::clamp(static_cast<int>(std::round(r * 333.0f)), 0, 333);
+                                else if (idx == 3) cfg.sdf = std::clamp(5 + static_cast<int>(std::round(r * 36.0f)), 5, 41);
+                                else if (idx == 10) {
+                                    cfg.rumbleIntensity = std::clamp(static_cast<int>(std::round(r * 100.0f)), 0, 100);
+                                    rumble.setIntensity(cfg.rumbleIntensity);
+                                } else if (idx == 12) {
+                                    cfg.sfxVolume = std::clamp(static_cast<int>(std::round(r * 100.0f)), 0, 100);
+                                    audio.setSfxVolume(cfg.sfxVolume);
+                                    audio.playVolBlip();
+                                } else if (idx == 13) {
+                                    cfg.musicVolume = std::clamp(static_cast<int>(std::round(r * 100.0f)), 0, 100);
+                                    audio.setMusicVolume(cfg.musicVolume);
+                                }
+                            } else if (touch.justTapped) {
+                                rowTapToggle = true;
+                            }
+                        }
+                    }
+                }
+
                 if (navUp) {
                     ui.settingsCursor = (ui.settingsCursor + SETTINGS_ROW_COUNT - 1) % SETTINGS_ROW_COUNT;
                     audio.playMenuMove();
@@ -595,82 +1226,100 @@ int main(int argc, char** argv) {
                 int delta = navRight ? 1 : (navLeft ? -1 : 0);
                 if (delta != 0) {
                     bool modified = true;
-                    bool playedVolBlip = false;
+                    bool playedSpecial = false;
                     switch (ui.settingsCursor) {
-                        case 0: cfg.dasMs = std::clamp(cfg.dasMs + delta * 5, 40, 300); break;
-                        case 1: cfg.arrMs = std::clamp(cfg.arrMs + delta * 2, 0, 80); break;
-                        case 2: cfg.sdf   = std::clamp(cfg.sdf + delta * 2, 1, 41); break;
-                        case 3: {
+                        case 0: cfg.dasMs = std::clamp(cfg.dasMs + delta * 8, 17, 333); break;
+                        case 1: cfg.arrMs = std::clamp(cfg.arrMs + delta * 4, 0, 83); break;
+                        case 2: cfg.dcdMs = std::clamp(cfg.dcdMs + delta * 8, 0, 333); break;
+                        case 3: cfg.sdf   = std::clamp(cfg.sdf + delta * 2, 5, 41); break;
+                        case 4: cfg.cancelDasOnDirChange = !cfg.cancelDasOnDirChange; break;
+                        case 5: cfg.preventAccidentalHardDrop = !cfg.preventAccidentalHardDrop; break;
+                        case 6: cfg.spinRule = static_cast<SpinRule>((static_cast<int>(cfg.spinRule) + 3 + delta) % 3); break;
+                        case 7: cfg.b2bCharging = !cfg.b2bCharging; break;
+                        case 8: cfg.stride7Bag = !cfg.stride7Bag; break;
+                        case 9: {
                             int gi = std::clamp(findNearestGravityIdx(cfg.gravityG) + delta, 0, 7);
                             cfg.gravityG = GRAVITY_PRESETS[gi];
                             break;
                         }
-                        case 4:
+                        case 10:
+                            cfg.rumbleIntensity = std::clamp(cfg.rumbleIntensity + delta * 5, 0, 100);
+                            rumble.setIntensity(cfg.rumbleIntensity);
+                            rumble.pulseHardDrop(0);
+                            break;
+                        case 11:
+                            cfg.stickGameplay = !cfg.stickGameplay;
+                            break;
+                        case 12:
                             cfg.sfxVolume = std::clamp(cfg.sfxVolume + delta * 5, 0, 100);
                             audio.setSfxVolume(cfg.sfxVolume);
                             audio.playVolBlip();
-                            playedVolBlip = true;
+                            playedSpecial = true;
                             break;
-                        case 5:
+                        case 13:
                             cfg.musicVolume = std::clamp(cfg.musicVolume + delta * 5, 0, 100);
                             audio.setMusicVolume(cfg.musicVolume);
                             break;
-                        case 6:
+                        case 14:
                             cfg.musicEnabled = !cfg.musicEnabled;
                             audio.setMusicEnabled(cfg.musicEnabled);
                             break;
-                        case 7:
+                        case 15:
                             cfg.musicShuffle = !cfg.musicShuffle;
                             audio.setShuffle(cfg.musicShuffle);
                             break;
-                        case 8:
+                        case 16:
                             if (delta > 0) audio.nextTrack(); else audio.prevTrack();
                             break;
-                        case 9: cfg.showGhost = !cfg.showGhost; break;
-                        case 10: cfg.finesseFaultSfx = !cfg.finesseFaultSfx; break;
-                        case 11: cfg.skin = static_cast<MinoSkin>((static_cast<int>(cfg.skin) + 6 + delta) % 6); break;
-                        case 12: cfg.palette = static_cast<ColorPaletteId>((static_cast<int>(cfg.palette) + 6 + delta) % 6); break;
-                        case 13: cfg.botDifficulty = static_cast<BotDifficulty>((static_cast<int>(cfg.botDifficulty) + 4 + delta) % 4); break;
-                        case 14: cfg.royaleDifficulty = static_cast<RoyaleDifficulty>((static_cast<int>(cfg.royaleDifficulty) + 5 + delta) % 5); break;
+                        case 17: cfg.showGhost = !cfg.showGhost; break;
+                        case 18: cfg.finesseFaultSfx = !cfg.finesseFaultSfx; break;
+                        case 19: cfg.skin = static_cast<MinoSkin>((static_cast<int>(cfg.skin) + 6 + delta) % 6); break;
+                        case 20: cfg.palette = static_cast<ColorPaletteId>((static_cast<int>(cfg.palette) + 6 + delta) % 6); break;
+                        case 21: cfg.botDifficulty = static_cast<BotDifficulty>((static_cast<int>(cfg.botDifficulty) + 4 + delta) % 4); break;
+                        case 22: cfg.royaleDifficulty = static_cast<RoyaleDifficulty>((static_cast<int>(cfg.royaleDifficulty) + 5 + delta) % 5); break;
                         default: modified = false; break;
                     }
-                    if (modified && !playedVolBlip) {
-                        audio.playMenuMove();
+                    if (modified) {
+                        syncEngineMechanics();
+                        if (!playedSpecial) audio.playMenuMove();
                     }
                 }
 
-                if (kDown & HidNpadButton_A) {
-                    if (ui.settingsCursor == 6) {
-                        cfg.musicEnabled = !cfg.musicEnabled;
-                        audio.setMusicEnabled(cfg.musicEnabled);
-                        audio.playMenuConfirm();
-                    } else if (ui.settingsCursor == 7) {
-                        cfg.musicShuffle = !cfg.musicShuffle;
-                        audio.setShuffle(cfg.musicShuffle);
-                        audio.playMenuConfirm();
-                    } else if (ui.settingsCursor == 8) {
-                        audio.nextTrack();
-                        audio.playMenuConfirm();
-                    } else if (ui.settingsCursor == 9) {
-                        cfg.showGhost = !cfg.showGhost;
-                        audio.playMenuConfirm();
-                    } else if (ui.settingsCursor == 10) {
-                        cfg.finesseFaultSfx = !cfg.finesseFaultSfx;
-                        audio.playMenuConfirm();
-                    } else if (ui.settingsCursor >= 15 && ui.settingsCursor <= 24) {
+                if ((menuDown & HidNpadButton_A) || rowTapToggle) {
+                    int c = ui.settingsCursor;
+                    if (c == 4) { cfg.cancelDasOnDirChange = !cfg.cancelDasOnDirChange; audio.playMenuConfirm(); }
+                    else if (c == 5) { cfg.preventAccidentalHardDrop = !cfg.preventAccidentalHardDrop; audio.playMenuConfirm(); }
+                    else if (c == 6) { cfg.spinRule = static_cast<SpinRule>((static_cast<int>(cfg.spinRule) + 1) % 3); audio.playMenuConfirm(); }
+                    else if (c == 7) { cfg.b2bCharging = !cfg.b2bCharging; audio.playMenuConfirm(); }
+                    else if (c == 8) { cfg.stride7Bag = !cfg.stride7Bag; audio.playMenuConfirm(); }
+                    else if (c == 11) { cfg.stickGameplay = !cfg.stickGameplay; audio.playMenuConfirm(); }
+                    else if (c == 14) { cfg.musicEnabled = !cfg.musicEnabled; audio.setMusicEnabled(cfg.musicEnabled); audio.playMenuConfirm(); }
+                    else if (c == 15) { cfg.musicShuffle = !cfg.musicShuffle; audio.setShuffle(cfg.musicShuffle); audio.playMenuConfirm(); }
+                    else if (c == 16) { audio.nextTrack(); audio.playMenuConfirm(); }
+                    else if (c == 17) { cfg.showGhost = !cfg.showGhost; audio.playMenuConfirm(); }
+                    else if (c == 18) { cfg.finesseFaultSfx = !cfg.finesseFaultSfx; audio.playMenuConfirm(); }
+                    else if (c == 19) { cfg.skin = static_cast<MinoSkin>((static_cast<int>(cfg.skin) + 1) % 6); audio.playMenuConfirm(); }
+                    else if (c == 20) { cfg.palette = static_cast<ColorPaletteId>((static_cast<int>(cfg.palette) + 1) % 6); audio.playMenuConfirm(); }
+                    else if (c == 21) { cfg.botDifficulty = static_cast<BotDifficulty>((static_cast<int>(cfg.botDifficulty) + 1) % 4); audio.playMenuConfirm(); }
+                    else if (c == 22) { cfg.royaleDifficulty = static_cast<RoyaleDifficulty>((static_cast<int>(cfg.royaleDifficulty) + 1) % 5); audio.playMenuConfirm(); }
+                    else if (c >= 23 && c <= 32) {
                         ui.awaitingRemap = true;
-                        ui.remapActionIdx = ui.settingsCursor;
+                        ui.remapActionIdx = c;
                         audio.playMenuConfirm();
-                    } else if (ui.settingsCursor == 25) {
+                    } else if (c == 33) {
                         cfg = GameConfig{};
+                        rumble.setIntensity(cfg.rumbleIntensity);
                         audio.setSfxVolume(cfg.sfxVolume);
                         audio.setMusicVolume(cfg.musicVolume);
                         audio.setMusicEnabled(cfg.musicEnabled);
                         audio.setShuffle(cfg.musicShuffle);
+                        syncEngineMechanics();
                         writeSaveData(cfg, rec);
                         audio.playMenuConfirm();
                     }
-                } else if (kDown & (HidNpadButton_B | HidNpadButton_Plus)) {
+                    syncEngineMechanics();
+                } else if (menuDown & (HidNpadButton_B | HidNpadButton_Plus)) {
+                    syncEngineMechanics();
                     writeSaveData(cfg, rec);
                     ui.screen = ui.settingsReturnScreen;
                     audio.playMenuBack();
@@ -681,10 +1330,10 @@ int main(int argc, char** argv) {
         // SCREEN: 3-2-1-GO COUNTDOWN + BOARD ENTRANCE + IRS / IHS
         // ====================================================================
         else if (ui.screen == AppScreen::Countdown) {
-            if (kDown & cfg.bindings.restart) {
+            if (menuDown & cfg.bindings.restart) {
                 audio.playPauseRetry();
                 startRun(playerEngine.mode(), playerEngine.dojoIndex());
-            } else if (kDown & HidNpadButton_B) {
+            } else if (menuDown & HidNpadButton_B) {
                 audio.playMenuBack();
                 ui.screen = AppScreen::Title;
             } else {
@@ -707,8 +1356,12 @@ int main(int argc, char** argv) {
                 if (ui.countdownTimerSec >= 2.10f) {
                     ui.screen = AppScreen::Playing;
                     ui.goFlashTimerSec = 0.35f;
-                    applyIrsIhsForPlayer(kHeld);
-                    handling.wasOnGround = playerEngine.isOnGround();
+                    applyIrsIhsForHuman(playerEngine, handlingP1, audio, cfg, kHeld);
+                    handlingP1.wasOnGround = playerEngine.isOnGround();
+                    if (playerEngine.mode() == GameMode::LocalVs2P) {
+                        applyIrsIhsForHuman(botEngine, handlingP2, audio, cfg, kHeldP2);
+                        handlingP2.wasOnGround = botEngine.isOnGround();
+                    }
                 }
             }
         }
@@ -718,51 +1371,53 @@ int main(int argc, char** argv) {
         else if (ui.screen == AppScreen::Dying) {
             stepVisualFx(playerFx, dtSec, playerEngine);
             stepVisualFx(botFx, dtSec, botEngine);
-            if ((!playerFx.explosion.active && !botFx.explosion.active) || (kDown & (HidNpadButton_A | HidNpadButton_B))) {
+            if ((!playerFx.explosion.active && !botFx.explosion.active) ||
+                (menuDown & (HidNpadButton_A | HidNpadButton_B)) || touch.justTapped) {
+                rumble.stopAll();
                 ui.resultSlideElapsed = 0.0f;
                 audio.playResultsSequence(ui.playerWonMatch, ui.newPersonalBest);
                 ui.screen = AppScreen::Result;
             }
         }
         // ====================================================================
-        // SCREEN: RESULT OVERLAY
+        // SCREEN: RESULT OVERLAY (WITH TOUCH BUTTONS)
         // ====================================================================
         else if (ui.screen == AppScreen::Result) {
             ui.resultSlideElapsed += dtSec;
             stepVisualFx(playerFx, dtSec, playerEngine);
             stepVisualFx(botFx, dtSec, botEngine);
-            if (kDown & (HidNpadButton_A | cfg.bindings.restart)) {
+
+            bool touchRetry = touch.justTapped && touch.x >= 390 && touch.x <= 620 && touch.y >= 530 && touch.y <= 588;
+            bool touchMenu  = touch.justTapped && touch.x >= 660 && touch.x <= 890 && touch.y >= 530 && touch.y <= 588;
+
+            if ((menuDown & (HidNpadButton_A | cfg.bindings.restart)) || touchRetry) {
                 audio.playPauseRetry();
                 startRun(playerEngine.mode(), playerEngine.dojoIndex());
-            } else if (kDown & HidNpadButton_B) {
+            } else if ((menuDown & HidNpadButton_B) || touchMenu) {
                 audio.playPauseExit();
                 ui.screen = AppScreen::Title;
             }
         }
         // ====================================================================
-        // SCREEN: ACTIVE GAMEPLAY
+        // SCREEN: ACTIVE GAMEPLAY (SOLO, ZENITH, DOJO, VS BOT, 99 & LOCAL 2P!)
         // ====================================================================
         else if (ui.screen == AppScreen::Playing) {
             if (ui.goFlashTimerSec > 0.0f) {
                 ui.goFlashTimerSec = std::max(0.0f, ui.goFlashTimerSec - dtSec);
             }
-            if (handling.warningCooldownSec > 0.0f) {
-                handling.warningCooldownSec = std::max(0.0f, handling.warningCooldownSec - dtSec);
-            }
-            if (handling.hyperCooldownSec > 0.0f) {
-                handling.hyperCooldownSec = std::max(0.0f, handling.hyperCooldownSec - dtSec);
-            }
 
-            if (kDown & cfg.bindings.pause) {
+            if (menuDown & cfg.bindings.pause) {
+                rumble.stopAll();
                 ui.pauseCursor = 0;
                 ui.screen = AppScreen::Paused;
                 audio.playPauseStart();
-            } else if (kDown & cfg.bindings.restart) {
+            } else if (menuDown & cfg.bindings.restart) {
+                rumble.stopAll();
                 audio.playPauseRetry();
                 if (playerEngine.mode() == GameMode::Dojo) {
                     playerEngine.reloadCurrentDojoDrill();
                     playerFx = BoardVisualFx{};
-                    handling.reset();
+                    handlingP1.reset();
                 } else {
                     startRun(playerEngine.mode(), playerEngine.dojoIndex());
                 }
@@ -788,213 +1443,17 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                // Hold Piece (L / R / ZL / ZR by default; keep L/R clean in Dojo & Mode 99)
-                u64 holdMask = (playerEngine.mode() == GameMode::Dojo || playerEngine.mode() == GameMode::Royale99)
-                    ? (cfg.bindings.hold & ~(HidNpadButton_ZL | HidNpadButton_ZR))
-                    : cfg.bindings.hold;
-                if (holdMask == 0) holdMask = HidNpadButton_L | HidNpadButton_R;
+                // Step Player 1
+                stepHumanPlayer(0, padP1, kDown, kHeld, dtMs, dtSec,
+                                playerEngine, playerFx, botEngine, botFx, royale,
+                                handlingP1, audio, rumble, cfg, rec, ui);
 
-                if (kDown & holdMask) {
-                    playerEngine.registerInputKey();
-                    if (playerEngine.holdPiece()) {
-                        audio.playHold();
-                    }
-                }
-
-                // Rotations (CW / CCW / 180° SRS+)
-                if (kDown & cfg.bindings.rotateCW) {
-                    playerEngine.registerInputKey();
-                    auto r = playerEngine.rotate(RotationDir::CW);
-                    if (r.rotated) {
-                        audio.playRotate(false, r.isSpinSlot);
-                        if (r.isSpinSlot) triggerSpinSlotFx(playerFx);
-                    }
-                }
-                if (kDown & cfg.bindings.rotateCCW) {
-                    playerEngine.registerInputKey();
-                    auto r = playerEngine.rotate(RotationDir::CCW);
-                    if (r.rotated) {
-                        audio.playRotate(false, r.isSpinSlot);
-                        if (r.isSpinSlot) triggerSpinSlotFx(playerFx);
-                    }
-                }
-                if (kDown & cfg.bindings.rotate180) {
-                    playerEngine.registerInputKey();
-                    auto r = playerEngine.rotate(RotationDir::Rot180);
-                    if (r.rotated) {
-                        audio.playRotate(true, r.isSpinSlot);
-                        if (r.isSpinSlot) triggerSpinSlotFx(playerFx);
-                    }
-                }
-
-                // Horizontal Movement with Precision DAS / ARR
-                const bool leftDown  = (kDown & cfg.bindings.moveLeft) != 0;
-                const bool rightDown = (kDown & cfg.bindings.moveRight) != 0;
-                const bool leftHeld  = (kHeld & cfg.bindings.moveLeft) != 0;
-                const bool rightHeld = (kHeld & cfg.bindings.moveRight) != 0;
-
-                if (leftDown) {
-                    playerEngine.registerInputKey();
-                    handling.dir = -1;
-                    handling.dasTimerMs = 0.0;
-                    handling.arrTimerMs = 0.0;
-                    handling.wallHitPlayed = false;
-                    if (playerEngine.moveHorizontal(-1)) {
-                        audio.playMove();
-                    } else {
-                        triggerWallBumpFx(playerFx, -1);
-                        audio.playWallHit();
-                        handling.wallHitPlayed = true;
-                    }
-                } else if (rightDown) {
-                    playerEngine.registerInputKey();
-                    handling.dir = 1;
-                    handling.dasTimerMs = 0.0;
-                    handling.arrTimerMs = 0.0;
-                    handling.wallHitPlayed = false;
-                    if (playerEngine.moveHorizontal(1)) {
-                        audio.playMove();
-                    } else {
-                        triggerWallBumpFx(playerFx, 1);
-                        audio.playWallHit();
-                        handling.wallHitPlayed = true;
-                    }
-                }
-
-                if (handling.dir == -1 && !leftHeld) {
-                    handling.dir = rightHeld ? 1 : 0;
-                    handling.dasTimerMs = 0.0;
-                    handling.arrTimerMs = 0.0;
-                    handling.wallHitPlayed = false;
-                } else if (handling.dir == 1 && !rightHeld) {
-                    handling.dir = leftHeld ? -1 : 0;
-                    handling.dasTimerMs = 0.0;
-                    handling.arrTimerMs = 0.0;
-                    handling.wallHitPlayed = false;
-                }
-
-                if (handling.dir != 0) {
-                    handling.dasTimerMs += dtMs;
-                    if (handling.dasTimerMs >= static_cast<double>(cfg.dasMs)) {
-                        if (cfg.arrMs == 0) {
-                            int moved = playerEngine.moveToWall(handling.dir);
-                            if (moved > 0) audio.playMove();
-                            if (!handling.wallHitPlayed) {
-                                triggerWallBumpFx(playerFx, handling.dir);
-                                audio.playWallHit();
-                                handling.wallHitPlayed = true;
-                            }
-                        } else {
-                            handling.arrTimerMs += dtMs;
-                            double arrStep = static_cast<double>(cfg.arrMs);
-                            while (handling.arrTimerMs >= arrStep) {
-                                handling.arrTimerMs -= arrStep;
-                                if (playerEngine.moveHorizontal(handling.dir)) {
-                                    audio.playMove();
-                                } else {
-                                    if (!handling.wallHitPlayed) {
-                                        triggerWallBumpFx(playerFx, handling.dir);
-                                        audio.playWallHit();
-                                        handling.wallHitPlayed = true;
-                                    }
-                                    handling.arrTimerMs = 0.0;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Soft Drop (SDF up to Infinity)
-                if (kDown & cfg.bindings.softDrop) {
-                    playerEngine.registerInputKey();
-                }
-                if (kHeld & cfg.bindings.softDrop) {
-                    if (cfg.sdf >= 41) {
-                        int dropped = playerEngine.softDropInstant();
-                        if (dropped > 0) {
-                            triggerSoftDropBumpFx(playerFx, 62.0f);
-                        }
-                    } else {
-                        float baseG = std::max(0.05f, playerEngine.getEffectiveGravity(cfg.gravityG));
-                        double sdCellsPerFrame = static_cast<double>(baseG) * static_cast<double>(cfg.sdf);
-                        handling.sdfTimerMs += sdCellsPerFrame * (dtMs / (1000.0 / 60.0));
-                        bool steppedAny = false;
-                        while (handling.sdfTimerMs >= 1.0) {
-                            handling.sdfTimerMs -= 1.0;
-                            if (playerEngine.softDropStep()) {
-                                steppedAny = true;
-                            } else {
-                                handling.sdfTimerMs = 0.0;
-                                break;
-                            }
-                        }
-                        if (steppedAny) {
-                            audio.playSoftDrop();
-                            if (playerEngine.isOnGround()) {
-                                triggerSoftDropBumpFx(playerFx, 42.0f);
-                            }
-                        }
-                    }
-                } else {
-                    handling.sdfTimerMs = 0.0;
-                }
-
-                // Hard Drop
-                if (kDown & cfg.bindings.hardDrop) {
-                    playerEngine.registerInputKey();
-                    HardDropResult drop = playerEngine.hardDrop();
-                    audio.playHardDrop();
-                    triggerHardDropFx(playerFx, drop, cfg.palette, getActiveCellSize(playerEngine.mode()));
-                    handlePlayerClear(playerEngine, playerFx, botEngine, royale, handling, audio, cfg, rec, ui, drop.clearEvent);
-                    if (ui.screen == AppScreen::Playing) {
-                        applyIrsIhsForPlayer(kHeld);
-                        handling.wasOnGround = playerEngine.isOnGround();
-                        handling.wallHitPlayed = false;
-                    }
-                }
-
-                // Advance Player Gravity / Lock Delay / Blitz Timer
-                if (ui.screen == AppScreen::Playing) {
-                    bool autoLocked = false;
-                    ClearEvent autoClear{};
-                    playerEngine.advanceTime(dtMs, cfg.gravityG, autoLocked, autoClear);
-                    if (autoLocked) {
-                        audio.playPieceLock();
-                        triggerLockFlashFx(playerFx, autoClear.lockedCells);
-                        triggerSoftDropBumpFx(playerFx, 130.0f);
-                        handlePlayerClear(playerEngine, playerFx, botEngine, royale, handling, audio, cfg, rec, ui, autoClear);
-                        if (ui.screen == AppScreen::Playing) {
-                            applyIrsIhsForPlayer(kHeld);
-                            handling.wasOnGround = playerEngine.isOnGround();
-                            handling.wallHitPlayed = false;
-                        }
-                    } else if (playerEngine.isFinished()) {
-                        finalizeMatchAndSave(playerEngine, royale, rec, cfg, ui, false);
-                        ui.resultSlideElapsed = 0.0f;
-                        audio.playResultsSequence(true, ui.newPersonalBest);
-                        ui.screen = AppScreen::Result;
-                    } else {
-                        // Edge-triggered Floor Touch SFX (plays once on airborne -> grounded transition)
-                        bool onGroundNow = playerEngine.isOnGround();
-                        if (onGroundNow && !handling.wasOnGround) {
-                            audio.playFloorHit();
-                        }
-                        handling.wasOnGround = onGroundNow;
-
-                        // Blitz final 10s / 3s urgent countdown ticks
-                        if (playerEngine.mode() == GameMode::Blitz) {
-                            int secLeft = static_cast<int>(std::ceil(playerEngine.stats().timeRemainingMs / 1000.0));
-                            if (secLeft >= 1 && secLeft <= 10 && secLeft != handling.lastBlitzBeepSec) {
-                                handling.lastBlitzBeepSec = secLeft;
-                                audio.playTimerTick(secLeft <= 3);
-                            }
-                        }
-                    }
-                }
-
-                // Advance Aggressive Bot AI (VS BOT Mode)
-                if (ui.screen == AppScreen::Playing && playerEngine.mode() == GameMode::VsBot) {
+                // Step Opponent: either Local Player 2 (2nd Joy-Con / Pro Controller) OR VinceHD Bot AI
+                if (ui.screen == AppScreen::Playing && playerEngine.mode() == GameMode::LocalVs2P) {
+                    stepHumanPlayer(1, padP2, kDownP2, kHeldP2, dtMs, dtSec,
+                                    botEngine, botFx, playerEngine, playerFx, royale,
+                                    handlingP2, audio, rumble, cfg, rec, ui);
+                } else if (ui.screen == AppScreen::Playing && playerEngine.mode() == GameMode::VsBot) {
                     bool botAutoLocked = false;
                     ClearEvent botAutoClear{};
                     botEngine.advanceTime(dtMs, 0.0f, botAutoLocked, botAutoClear);
@@ -1002,12 +1461,13 @@ int main(int argc, char** argv) {
                     botMoveTimerMs -= dtMs;
                     if (botMoveTimerMs <= 0.0 && !botEngine.isFinished()) {
                         botMoveTimerMs = AggressiveBotAI::getMoveIntervalMs(cfg.botDifficulty);
-                        auto q = botEngine.nextQueue();
+
+                        auto bq = botEngine.nextQueue();
                         BotDecision dec = AggressiveBotAI::findBestMove(
                             botEngine.board(),
                             botEngine.active().type,
                             botEngine.hold(),
-                            q,
+                            bq,
                             botEngine.stats().b2b,
                             botEngine.stats().combo,
                             cfg.botDifficulty,
@@ -1015,35 +1475,42 @@ int main(int argc, char** argv) {
                         );
                         if (dec.valid) {
                             ui.botLastAction = dec.reason;
+                            triggerBotDropFx(botFx, dec.piece, cfg.palette, VS_CELL_F);
                             ClearEvent bev = botEngine.applyBotMove(
                                 dec.piece, dec.useHold, dec.spin, dec.lastRotateDir, dec.kickIndex);
-                            triggerBotDropFx(botFx, dec.piece, cfg.palette, VS_CELL_F);
                             triggerLineClearFx(botFx, bev, cfg.palette, VS_CELL_F);
                             if (bev.attackOutgoing > 0) {
-                                playerEngine.addIncomingGarbage(bev.attackOutgoing);
-                                triggerGarbageImpactFx(playerFx);
-                                audio.playGarbageSmash();
+                                routeOutgoingAttack(playerEngine, bev.attackOutgoing, bev.surgeLinesReleased);
+                                audio.playDamageAlert();
+                                triggerAttackBeamFx(botFx, 974.0f, 340.0f, 180.0f, 480.0f,
+                                                    bev.attackOutgoing, bev.surgeLinesReleased > 0);
                             }
-                            if (botEngine.isFinished() && botEngine.isTopOut()) {
-                                finalizeMatchAndSave(playerEngine, royale, rec, cfg, ui, true);
-                                triggerTopOutExplosion(botFx, botEngine, VS_CELL_F);
-                                audio.playTopOutExplosion();
-                                ui.screen = AppScreen::Dying;
-                            }
+                        } else {
+                            botEngine.hardDrop();
+                        }
+
+                        if (botEngine.isTopOut() || botEngine.isFinished()) {
+                            finalizeMatchAndSave(playerEngine, royale, rec, cfg, audio, ui, true);
+                            triggerTopOutExplosion(botFx, botEngine, VS_CELL_F);
+                            audio.playKO();
+                            audio.playTopOutExplosion();
+                            rumble.pulseClear(0, 4, true, 4, true);
+                            ui.screen = AppScreen::Dying;
                         }
                     }
                 }
 
-                // Advance Mode 99 Battle Royale Simulation
+                // Advance Mode 99 CPU Battle Royale Simulation
                 if (ui.screen == AppScreen::Playing && playerEngine.mode() == GameMode::Royale99) {
                     RoyaleStepResult rRes = royale.step(dtMs);
                     if (rRes.incomingGarbage > 0) {
-                        playerEngine.addIncomingGarbage(rRes.incomingGarbage);
-                        triggerGarbageImpactFx(playerFx);
-                        audio.playGarbageSmash();
+                        playerEngine.addIncomingGarbage(rRes.incomingGarbage, GARBAGE_TRAVEL_DELAY_MS);
+                        audio.playDamageAlert();
+                        triggerAttackBeamFx(playerFx, 160.0f, 260.0f, 506.0f, 470.0f, rRes.incomingGarbage, false);
                     }
                     if (rRes.playerWon) {
-                        finalizeMatchAndSave(playerEngine, royale, rec, cfg, ui, true);
+                        rumble.stopAll();
+                        finalizeMatchAndSave(playerEngine, royale, rec, cfg, audio, ui, true);
                         ui.resultSlideElapsed = 0.0f;
                         audio.playResultsSequence(true, ui.newPersonalBest);
                         ui.screen = AppScreen::Result;
@@ -1051,16 +1518,17 @@ int main(int argc, char** argv) {
                 }
 
                 stepVisualFx(playerFx, dtSec, playerEngine);
-                stepVisualFx(botFx, dtSec, botEngine);
+                if (playerEngine.mode() == GameMode::VsBot || playerEngine.mode() == GameMode::LocalVs2P) {
+                    stepVisualFx(botFx, dtSec, botEngine);
+                }
             }
         }
 
-        // Render VSync-locked 60 FPS frame
+        // Render 60 FPS VSync frame
         renderer.renderFrame(playerEngine, playerFx, botEngine, botFx, royale, audio, cfg, rec, ui, animTimeSec);
     }
 
-    // Clean exit back to Homebrew Menu (hbmenu)
-    writeSaveData(cfg, rec);
+    rumble.stopAll();
     audio.shutdown();
     renderer.shutdown();
     if (romfsMounted) {

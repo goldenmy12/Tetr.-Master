@@ -689,9 +689,9 @@ void SwitchRenderer::drawB2BChargeBadge(int rightEdgeX, int y, int width, int b2
     } else {
         int starCx = rightEdgeX - static_cast<int>(starR) - 6;
         int starCy = y + plateH / 2;
-        drawText(m_fontSmall, "B2B x", starCx - static_cast<int>(starR) - 8, starCy - 8,
+        drawText(m_fontSmall, "SURGE x", starCx - static_cast<int>(starR) - 6, starCy - 8,
                  {textCol.r, textCol.g, textCol.b, 255}, 2);
-        drawStarburst(starCx, starCy, starR, starR * 0.76f, animTimeSec * 0.55f, starCol, 245);
+        drawStarburst(starCx, starCy, starR, starR * 0.76f, animTimeSec * 0.85f, starCol, 248);
         drawText(tier >= 5 ? m_fontHeader : m_fontBody, std::to_string(b2bCount),
                  starCx, starCy - (tier >= 5 ? 14 : 10), {10, 12, 16, 255}, 1);
     }
@@ -700,7 +700,6 @@ void SwitchRenderer::drawB2BChargeBadge(int rightEdgeX, int y, int width, int b2
 void SwitchRenderer::drawAnimatedCallout(int rightEdgeX, int y, const SideCallout& callout) {
     if (!callout.active || callout.timer <= 0.0f) return;
 
-    // Snappy TETR.IO elastic zoom-in (first 180ms: scale 0.48 -> 1.15 -> 1.00) + crisp hold + fade-out
     float u = std::clamp(callout.age / std::max(0.05f, callout.duration), 0.0f, 1.0f);
     float alpha = 1.0f;
     float zoom = 1.0f;
@@ -708,7 +707,6 @@ void SwitchRenderer::drawAnimatedCallout(int rightEdgeX, int y, const SideCallou
 
     if (callout.age < 0.18f) {
         float k = callout.age / 0.18f;
-        // Fast overshoot bounce-in (like TETR.IO impact pop!)
         float easeOut = 1.0f - (1.0f - k) * (1.0f - k) * (1.0f - k);
         float overshoot = std::sin(k * PI_F) * 0.16f;
         zoom = 0.52f + 0.48f * easeOut + overshoot;
@@ -734,7 +732,7 @@ void SwitchRenderer::drawAnimatedCallout(int rightEdgeX, int y, const SideCallou
     if (!callout.b2bText.empty()) {
         SDL_Color bc = (callout.b2bText == "B2B BROKEN")
             ? SDL_Color{230, 122, 124, a}
-            : SDL_Color{255, 186, 48, a};
+            : (callout.b2bText.rfind("B2B SURGE", 0) == 0 ? SDL_Color{96, 235, 255, a} : SDL_Color{255, 186, 48, a});
         drawScaledText(m_fontSmall, callout.b2bText, rx, cy, bc, 0.95f + (zoom - 1.0f) * 0.6f, 2, true);
         cy += 20;
     }
@@ -744,6 +742,39 @@ void SwitchRenderer::drawAnimatedCallout(int rightEdgeX, int y, const SideCallou
     }
     if (!callout.subtext.empty()) {
         drawScaledText(m_fontSmall, callout.subtext, rx, cy, {200, 212, 232, a}, 1.0f, 2, false);
+    }
+}
+
+void SwitchRenderer::drawAttackBeams(const BoardVisualFx& fx) {
+    for (const auto& b : fx.attackBeams) {
+        if (!b.active || b.duration <= 0.01f) continue;
+        float headT = std::clamp(b.elapsed / b.duration, 0.0f, 1.0f);
+        auto evalBez = [&](float t, int& ox, int& oy) {
+            float u = 1.0f - t;
+            ox = static_cast<int>(std::round(u * u * b.startX + 2.0f * u * t * b.ctrlX + t * t * b.endX));
+            oy = static_cast<int>(std::round(u * u * b.startY + 2.0f * u * t * b.ctrlY + t * t * b.endY));
+        };
+
+        const int thick = std::clamp(2 + b.strength / 3, 3, 6);
+        constexpr int TAIL_SEGS = 10;
+        for (int s = 0; s < TAIL_SEGS; ++s) {
+            float t0 = std::max(0.0f, headT - (TAIL_SEGS - s) * 0.032f);
+            float t1 = std::max(0.0f, headT - (TAIL_SEGS - s - 1) * 0.032f);
+            if (t1 <= t0) continue;
+            int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            evalBez(t0, x0, y0);
+            evalBez(t1, x1, y1);
+            float segAlpha = (static_cast<float>(s + 1) / static_cast<float>(TAIL_SEGS)) * (1.0f - 0.35f * headT);
+            uint8_t ua = clampU8(static_cast<int>(segAlpha * 235.0f));
+            drawThickLine(x0, y0, x1, y1, thick, b.color.r, b.color.g, b.color.b, ua);
+            drawThickLine(x0, y0, x1, y1, std::max(1, thick - 2), 255, 255, 255, clampU8(static_cast<int>(segAlpha * 185.0f)));
+        }
+
+        int hx = 0, hy = 0;
+        evalBez(headT, hx, hy);
+        int glowSz = 26 + std::min(36, b.strength * 4);
+        drawAdditiveGlow(hx, hy, glowSz, glowSz, b.color, 225);
+        drawRectFilledAdd(hx - 4, hy - 4, 8, 8, 255, 255, 255, 245);
     }
 }
 
@@ -847,7 +878,7 @@ void SwitchRenderer::buildEffectTextures() {
 
 bool SwitchRenderer::tryLoadCustomSkinPng(const char* path) {
     if (!path || path[0] == '\0') return false;
-    SDL_Surface* surf = nullptr;
+    SDL_Surface* volatile surf = nullptr;
 
 #ifdef HAVE_SDL2_IMAGE
     surf = IMG_Load(path);
@@ -1335,21 +1366,44 @@ void SwitchRenderer::drawMiniPiece(PieceType piece, int boxX, int boxY, int boxW
     }
 }
 
-void SwitchRenderer::drawGarbageMeter(int x, int y, int height, int cellSize, int pendingLines, float animTimeSec) {
-    if (pendingLines <= 0) return;
-    int clamped = std::min(VISIBLE_ROWS, pendingLines);
-    int barH = clamped * cellSize;
+void SwitchRenderer::drawGarbageMeter(int x, int y, int height, int cellSize,
+                                      int activeLines, int travelingLines, float animTimeSec) {
+    const int totalPending = activeLines + travelingLines;
+    if (totalPending <= 0) return;
+
+    int clampedActive = std::clamp(activeLines, 0, VISIBLE_ROWS);
+    int clampedTravel = std::clamp(travelingLines, 0, VISIBLE_ROWS - clampedActive);
+    int totalClamped = clampedActive + clampedTravel;
+
     float pulse = 0.78f + 0.22f * std::sin(animTimeSec * 15.0f);
     drawRectFilled(x, y, 7, height, 20, 10, 12, 235);
-    uint8_t r = (pendingLines >= 8) ? 255 : 239;
-    uint8_t g = (pendingLines >= 8) ? 59  : 68;
-    uint8_t b = (pendingLines >= 8) ? 82  : 68;
-    drawRectFilled(x + 1, y + height - barH, 5, barH, r, g, b, clampU8(static_cast<int>(pulse * 255.0f)));
-    // Additive warning glow on active garbage meter
-    drawRectFilledAdd(x - 2, y + height - barH, 11, barH, r, g, b, clampU8(static_cast<int>(pulse * 75.0f)));
-    for (int i = 1; i < clamped; ++i) {
-        drawRectFilled(x + 1, y + height - i * cellSize, 5, 2, 0, 0, 0, 150);
+
+    // 1. Active Garbage (Ready to rise on next non-clear lock -> Pulsing Scarlet Red!)
+    if (clampedActive > 0) {
+        int activeH = clampedActive * cellSize;
+        uint8_t r = (totalPending >= 8) ? 255 : 239;
+        uint8_t g = (totalPending >= 8) ? 52  : 68;
+        uint8_t b = (totalPending >= 8) ? 76  : 68;
+        drawRectFilled(x + 1, y + height - activeH, 5, activeH, r, g, b, clampU8(static_cast<int>(pulse * 255.0f)));
+        drawRectFilledAdd(x - 2, y + height - activeH, 11, activeH, r, g, b, clampU8(static_cast<int>(pulse * 85.0f)));
     }
+
+    // 2. Traveling Garbage (20F / 333ms travel window -> Translucent Amber-Yellow stacked above active!)
+    if (clampedTravel > 0) {
+        int travelH = clampedTravel * cellSize;
+        int travelTop = y + height - (clampedActive + clampedTravel) * cellSize;
+        drawRectFilled(x + 1, travelTop, 5, travelH, 250, 204, 21, 195);
+        drawRectFilledAdd(x - 1, travelTop, 9, travelH, 250, 204, 21, 48);
+    }
+
+    // Cell segmentation lines
+    for (int i = 1; i < totalClamped; ++i) {
+        drawRectFilled(x + 1, y + height - i * cellSize, 5, 2, 0, 0, 0, 155);
+    }
+
+    // Official TETR.IO 8-Line Garbage Cap Marker
+    int capY = y + height - 8 * cellSize;
+    drawRectFilled(x - 2, capY - 1, 11, 2, 140, 229, 255, 220);
 }
 
 void SwitchRenderer::drawBoardMatrix(const TetrisEngine& engine, const BoardVisualFx& fx,
@@ -1485,14 +1539,31 @@ void SwitchRenderer::drawBoardMatrix(const TetrisEngine& engine, const BoardVisu
         }
     }
 
-    // 5. Locked Blocks, Dojo Target Pocket, Ghost Piece & Active Piece (hidden during shatter explosion)
+    // 5. Locked Blocks, Solid Fatigue Bedrock, Dojo Target Pocket, Ghost Piece & Active Piece
     if (!fx.explosion.active) {
         const auto& brd = engine.board();
+        const int solidStartRow = TOTAL_ROWS - engine.solidFloorRows();
+        const bool invisActive = engine.isInvisibleModActive();
+        const uint8_t invisAlpha = (fx.invisibleRevealTimer > 0.0f)
+            ? clampU8(static_cast<int>((fx.invisibleRevealTimer / 0.42f) * 165.0f))
+            : 0;
+
         for (int r = BUFFER_ROWS - PEEK_ROWS; r < TOTAL_ROWS; ++r) {
             int drawY = r - (BUFFER_ROWS - PEEK_ROWS);
+            int cellPy = by + drawY * cellSize;
+            if (r >= solidStartRow) {
+                for (int c = 0; c < BOARD_COLS; ++c) {
+                    int cellPx = bx + c * cellSize;
+                    drawRectFilled(cellPx, cellPy, cellSize, cellSize, 38, 40, 52, 255);
+                    drawRectOutline(cellPx + 1, cellPy + 1, cellSize - 2, cellSize - 2, 239, 68, 68, 120);
+                }
+                continue;
+            }
+            if (invisActive && invisAlpha == 0) continue;
+            uint8_t minoA = invisActive ? invisAlpha : 255;
             for (int c = 0; c < BOARD_COLS; ++c) {
                 if (brd[r][c] != PieceType::None) {
-                    drawMino(bx + c * cellSize, by + drawY * cellSize, cellSize, brd[r][c], cfg.skin, cfg.palette);
+                    drawMino(bx + c * cellSize, cellPy, cellSize, brd[r][c], cfg.skin, cfg.palette, minoA);
                 }
             }
         }
@@ -1605,10 +1676,10 @@ void SwitchRenderer::drawBoardMatrix(const TetrisEngine& engine, const BoardVisu
         }
     }
 
-    // 9. Incoming Segmented Crimson Garbage Gauge on Outer-Left Edge
-    drawGarbageMeter(bx - 9, skylineY, visH, cellSize, engine.pendingGarbage(), animTimeSec);
+    // 9. Incoming 2-Stage (Amber Traveling -> Crimson Active) Garbage Gauge + 8-Cap Line on Outer-Left Edge
+    drawGarbageMeter(bx - 9, skylineY, visH, cellSize, engine.activeGarbage(), engine.travelingGarbage(), animTimeSec);
 
-    // 10. Iconic TETR.IO Open-Top 2px Border (red on B2B break, golden/orange during B2B >= 2!)
+    // 10. Iconic TETR.IO Open-Top 2px Border (red on B2B break, electric teal on Surge>=4, golden during B2B>=2!)
     ColorRGB borderCol{255, 255, 255};
     uint8_t borderA = 255;
     if (fx.explosion.active) {
@@ -1616,8 +1687,8 @@ void SwitchRenderer::drawBoardMatrix(const TetrisEngine& engine, const BoardVisu
         borderA = clampU8(static_cast<int>(std::max(0.25f, 1.0f - fx.explosion.elapsed * 0.65f) * 255.0f));
     } else if (b2bBreakRatio > 0.05f) {
         borderCol = {255, 42, 68};
-    } else if (fx.b2bLevel >= 4) {
-        borderCol = {255, 166, 43}; // Blazing Golden-Orange
+    } else if (fx.surgeCharged >= 4) {
+        borderCol = {72, 235, 224}; // Season 2 Surge Charged Electric Teal
     } else if (fx.b2bLevel >= 2) {
         borderCol = {255, 212, 59}; // Warm TETR.IO Gold
     }
@@ -1687,17 +1758,19 @@ void SwitchRenderer::drawBoardMatrix(const TetrisEngine& engine, const BoardVisu
         drawScaledText(m_fontBig, txt, drawX, drawY - 12, {col.r, col.g, col.b, ua}, finalScale, 1, true);
     }
 
-    // 10c. Blitz LEVEL UP Crisp Center-Top Banner
+    // 10c. Blitz LEVEL UP / Zenith Tower FLOOR UP / Fatigue Alert Banner
     if (fx.levelUpBannerTimer > 0.0f && !fx.explosion.active) {
         float alpha = std::clamp(fx.levelUpBannerTimer / 0.30f, 0.0f, 1.0f);
-        float age = std::max(0.0f, 1.30f - fx.levelUpBannerTimer);
+        float age = std::max(0.0f, 1.45f - fx.levelUpBannerTimer);
         float popScale = (age < 0.16f) ? (1.35f - 0.35f * (age / 0.16f)) : 1.0f;
         uint8_t ua = clampU8(static_cast<int>(alpha * 255.0f));
         int ly = skylineY + cellSize * 3;
-        drawAdditiveGlow(bx + boardW / 2, ly + 16, boardW - 12, 48, {250, 204, 21}, clampU8(static_cast<int>(alpha * 135.0f)));
-        drawScaledText(m_fontHeader, "LEVEL UP", bx + boardW / 2, ly, {250, 204, 21, ua}, popScale, 1, true);
-        drawText(m_fontTiny, "BLITZ LEVEL " + std::to_string(fx.levelUpNumber),
-                 bx + boardW / 2, ly + 30, {255, 255, 255, ua}, 1);
+        std::string bTitle = fx.bannerTitle.empty() ? "LEVEL UP" : fx.bannerTitle;
+        std::string bSub = fx.bannerSub.empty() ? ("BLITZ LEVEL " + std::to_string(fx.levelUpNumber)) : fx.bannerSub;
+        ColorRGB bCol = (bTitle.rfind("FATIGUE", 0) == 0) ? ColorRGB{255, 78, 92} : ColorRGB{250, 204, 21};
+        drawAdditiveGlow(bx + boardW / 2, ly + 16, boardW - 12, 48, bCol, clampU8(static_cast<int>(alpha * 135.0f)));
+        drawScaledText(m_fontHeader, bTitle, bx + boardW / 2, ly, {bCol.r, bCol.g, bCol.b, ua}, popScale, 1, true);
+        drawText(m_fontTiny, bSub, bx + boardW / 2, ly + 30, {255, 255, 255, ua}, 1);
     }
 
     // 11. Lock Delay Bar underneath open-top bottom border
@@ -1813,8 +1886,8 @@ void SwitchRenderer::drawSoloGameplay(const TetrisEngine& engine, const BoardVis
     }
 
     // 2. Attached Flush Left Wing: Chamfered HOLD + Animated Callout + B2B Charge Badge + Bottom-Left Telemetry
-    drawChamferedHoldBox(bx - sideW, skylineY, sideW, 92, engine.hold(), !engine.holdUsed(),
-                         16, cfg.skin, cfg.palette);
+    drawChamferedHoldBox(bx - sideW, skylineY, sideW, 92, engine.hold(),
+                         !engine.holdUsed() && engine.isHoldAllowed(), 16, cfg.skin, cfg.palette);
 
     drawAnimatedCallout(bx - 4, skylineY + 112, fx.callout);
 
@@ -1823,7 +1896,7 @@ void SwitchRenderer::drawSoloGameplay(const TetrisEngine& engine, const BoardVis
     }
 
     const auto& st = engine.stats();
-    char buf[96];
+    char buf[128];
 
     int lx = bx - 16;
     drawText(m_fontTiny, "INPUTS", lx, bottomY - 178, {161, 161, 170, 255}, 2);
@@ -1874,7 +1947,13 @@ void SwitchRenderer::drawSoloGameplay(const TetrisEngine& engine, const BoardVis
         topStat = buf;
         bigVal = formatTimeMs(st.timeRemainingMs);
         bigLabel = "BLITZ";
-        pips = std::clamp(st.level / 2, 0, 5);
+        pips = std::clamp((st.level + 2) / 3, 0, 5);
+    } else if (engine.mode() == GameMode::ZenithTower) {
+        topStat = getZenithFloorName(st.zenithFloor);
+        std::snprintf(buf, sizeof(buf), "%.1fm", st.altitudeM);
+        bigVal = buf;
+        bigLabel = "ZENITH ALTITUDE";
+        pips = std::clamp((st.zenithFloor + 1) / 2, 0, 5);
     } else if (engine.mode() == GameMode::AllClear) {
         topStat = formatTimeMs(st.elapsedMs);
         bigVal = std::to_string(st.allClears);
@@ -1919,6 +1998,56 @@ void SwitchRenderer::drawSoloGameplay(const TetrisEngine& engine, const BoardVis
             drawText(m_fontSmall, engine.dojoFeedback(), dx + 14, dy + 140, {140, 229, 194, 255});
         }
         drawText(m_fontTiny, "[ZL/ZR] TROCAR DRILL   [-] REPETIR", dx + 14, dy + 196, {150, 160, 180, 255});
+    } else if (engine.mode() == GameMode::ZenithTower) {
+        // Zenith Tower Season 2 Telemetry Card (Altitude, Floor Progress, Climb Speed, Mods & Fatigue)
+        int zx = SOLO_BOARD_X + SOLO_BOARD_W + sideW + 22;
+        int zy = SOLO_BOARD_Y + PEEK_ROWS * SOLO_CELL;
+        int zw = 296;
+        int zh = 294;
+        drawRectFilled(zx, zy, zw, zh, 10, 12, 18, 242);
+        drawRectFilled(zx, zy, zw, 3, 250, 204, 21, 255);
+        drawRectOutline(zx, zy, zw, zh, 62, 68, 86, 225);
+
+        drawText(m_fontTiny, "ZENITH TOWER · QUICK PLAY S2", zx + 14, zy + 12, {250, 204, 21, 255});
+        drawText(m_fontSmall, getZenithFloorName(st.zenithFloor), zx + 14, zy + 32, {255, 255, 255, 255});
+
+        double nextAlt = getZenithNextFloorAltitude(st.zenithFloor);
+        double prevAlt = (st.zenithFloor <= 1) ? 0.0 : getZenithNextFloorAltitude(st.zenithFloor - 1);
+        float floorRatio = static_cast<float>(std::clamp((st.altitudeM - prevAlt) / std::max(1.0, nextAlt - prevAlt), 0.0, 1.0));
+        drawSliderBar(zx + 14, zy + 58, zw - 28, 12, floorRatio, {250, 204, 21});
+        std::snprintf(buf, sizeof(buf), "%.1f m  /  %.0f m", st.altitudeM, nextAlt);
+        drawText(m_fontTiny, buf, zx + 14, zy + 76, {200, 210, 226, 255});
+
+        std::snprintf(buf, sizeof(buf), "CLIMB SPEED: %.2fx (+%.2f m/s)", st.climbSpeed, 0.25 * st.climbSpeed);
+        drawText(m_fontSmall, buf, zx + 14, zy + 104, {82, 232, 168, 255});
+
+        std::snprintf(buf, sizeof(buf), "TEMPO: %s", formatTimeMs(st.elapsedMs).c_str());
+        drawText(m_fontTiny, buf, zx + 14, zy + 130, {180, 188, 205, 255});
+        if (st.fatigueStage > 0) {
+            std::snprintf(buf, sizeof(buf), "FATIGUE NV.%d ATIVA (%d SOLID)", st.fatigueStage, engine.solidFloorRows());
+            drawText(m_fontTiny, buf, zx + 14, zy + 148, {255, 92, 110, 255});
+        } else {
+            drawText(m_fontTiny, "FATIGUE EM 08:00.00", zx + 14, zy + 148, {120, 130, 148, 255});
+        }
+
+        drawText(m_fontTiny, "TAROT MODS ATIVOS:", zx + 14, zy + 178, {234, 212, 119, 255});
+        static constexpr const char* modShort[8] = {
+            "EXPERT", "NOHOLD", "MESSY", "GRAV", "VOLAT", "2-HOLE", "INVIS", "ALLSPIN"
+        };
+        uint16_t mask = engine.zenithMods();
+        if (mask == 0) {
+            drawText(m_fontTiny, "NENHUM (ESCALADA PADRAO)", zx + 14, zy + 198, {150, 158, 175, 255});
+        } else {
+            for (int m = 0; m < 8; ++m) {
+                bool on = (mask & (1u << m)) != 0;
+                int mx = zx + 14 + (m % 4) * 68;
+                int my = zy + 198 + (m / 4) * 32;
+                drawRectFilled(mx, my, 64, 24, on ? 46 : 16, on ? 36 : 18, on ? 14 : 24, 235);
+                drawRectOutline(mx, my, 64, 24, on ? 250 : 48, on ? 204 : 52, on ? 21 : 64, 220);
+                drawText(m_fontTiny, modShort[m], mx + 32, my + 5,
+                         on ? SDL_Color{250, 204, 21, 255} : SDL_Color{100, 108, 124, 255}, 1);
+            }
+        }
     }
 
     // Subtle top-left mode badge & top-right pause hint
@@ -1927,7 +2056,7 @@ void SwitchRenderer::drawSoloGameplay(const TetrisEngine& engine, const BoardVis
 }
 
 // ============================================================================
-// VS Bot Split Arena (Authentic Dual TetrioBoardFrame Layout!)
+// VS Bot & Local 2-Player Split Arena (Authentic Dual TetrioBoardFrame Layout!)
 // ============================================================================
 void SwitchRenderer::drawVsBotGameplay(const TetrisEngine& playerEngine, const BoardVisualFx& playerFx,
                                        const TetrisEngine& botEngine, const BoardVisualFx& botFx,
@@ -1939,28 +2068,31 @@ void SwitchRenderer::drawVsBotGameplay(const TetrisEngine& playerEngine, const B
     constexpr int B_BX = 854;
     constexpr int BY = 68;
     constexpr int SIDE_W = 96;
+    const bool isLocal2P = (playerEngine.mode() == GameMode::LocalVs2P);
 
     // Top Versus Match Bar
     drawRectFilled(0, 0, LOGICAL_W, 48, 8, 10, 16, 235);
     drawRectFilled(0, 47, LOGICAL_W, 1, 39, 39, 42, 255);
-    drawText(m_fontBody, "DUELO 1V1  ·  " + std::string(getBotDifficultyName(cfg.botDifficulty)),
-             640, 12, {255, 110, 145, 255}, 1);
+    std::string topHeader = isLocal2P
+        ? "DUELO LOCAL 2 JOGADORES  ·  SEASON 2 OFFLINE (P1 vs P2)"
+        : ("DUELO 1V1  ·  " + std::string(getBotDifficultyName(cfg.botDifficulty)));
+    drawText(m_fontBody, topHeader, 640, 12, {255, 110, 145, 255}, 1);
     drawText(m_fontTiny, "[+] PAUSA / MUSICA", LOGICAL_W - 24, 16, {150, 158, 175, 255}, 2);
 
-    // --- PLAYER SIDE (full assembly moves together on bounce/shake) ---
+    // --- PLAYER 1 SIDE ---
     int pox = 0, poy = 0;
     computeBoardMotionOffset(playerFx, animTimeSec, pox, poy);
     const int pbx = P_BX + pox;
     const int pby = BY + poy;
     const int pSky = pby + PEEK_ROWS * VS_CELL;
 
-    drawText(m_fontSmall, "YOU", pbx + VS_W / 2, pby - 14, {140, 229, 194, 255}, 1);
+    drawText(m_fontSmall, isLocal2P ? "JOGADOR 1 (P1)" : "YOU", pbx + VS_W / 2, pby - 14, {140, 229, 194, 255}, 1);
     drawBoardMatrix(playerEngine, playerFx, pbx, pby, VS_CELL, cfg, false, animTimeSec);
     if (ui.screen == AppScreen::Countdown || ui.goFlashTimerSec > 0.0f) {
         drawCountdownOverlay(pbx + VS_W / 2, pSky + (VISIBLE_ROWS * VS_CELL) / 2, ui);
     }
-    drawChamferedHoldBox(pbx - SIDE_W, pSky, SIDE_W, 82, playerEngine.hold(), !playerEngine.holdUsed(),
-                         14, cfg.skin, cfg.palette);
+    drawChamferedHoldBox(pbx - SIDE_W, pSky, SIDE_W, 82, playerEngine.hold(),
+                         !playerEngine.holdUsed() && playerEngine.isHoldAllowed(), 14, cfg.skin, cfg.palette);
     drawChamferedNextBox(pbx + VS_W, pSky, SIDE_W, 286, playerEngine.nextQueue(), 5, 14, cfg.skin, cfg.palette);
     drawAnimatedCallout(pbx - 4, pSky + 98, playerFx.callout);
     if (playerEngine.stats().b2b >= 2) {
@@ -1972,32 +2104,41 @@ void SwitchRenderer::drawVsBotGameplay(const TetrisEngine& playerEngine, const B
                   playerEngine.stats().pps, playerEngine.stats().apm, playerEngine.stats().attackSent);
     drawText(m_fontSmall, buf, pbx + VS_W / 2, pby + VS_H + 16, {228, 228, 231, 255}, 1);
 
-    // Center VS emblem & live attack comparison
+    // Center VS emblem & live tech / rules display
     drawText(m_fontBig, "VS", 640, 270, {255, 79, 135, 255}, 1);
-    drawText(m_fontTiny, "LAST BOT TECH", 640, 326, {161, 161, 170, 255}, 1);
-    drawText(m_fontBody, ui.botLastAction.empty() ? "STACK" : ui.botLastAction, 640, 346, {234, 212, 119, 255}, 1);
+    drawText(m_fontTiny, isLocal2P ? "SEASON 2 SURGE" : "LAST BOT TECH", 640, 326, {161, 161, 170, 255}, 1);
+    std::string midSub = isLocal2P
+        ? (cfg.b2bCharging ? "SURGE ON" : "CLASSIC B2B")
+        : (ui.botLastAction.empty() ? "STACK" : ui.botLastAction);
+    drawText(m_fontBody, midSub, 640, 346, {234, 212, 119, 255}, 1);
 
-    // --- BOT SIDE (full assembly moves together on bounce/shake) ---
+    // --- OPPONENT SIDE (BOT OR PLAYER 2) ---
     int box = 0, boy = 0;
     computeBoardMotionOffset(botFx, animTimeSec, box, boy);
     const int bbx = B_BX + box;
     const int bby = BY + boy;
     const int bSky = bby + PEEK_ROWS * VS_CELL;
 
-    drawText(m_fontSmall, "VINCEHD BOT AI", bbx + VS_W / 2, bby - 14, {255, 146, 181, 255}, 1);
+    drawText(m_fontSmall, isLocal2P ? "JOGADOR 2 (P2)" : "VINCEHD BOT AI", bbx + VS_W / 2, bby - 14, {255, 146, 181, 255}, 1);
     drawBoardMatrix(botEngine, botFx, bbx, bby, VS_CELL, cfg, false, animTimeSec);
-    drawChamferedHoldBox(bbx - SIDE_W, bSky, SIDE_W, 82, botEngine.hold(), !botEngine.holdUsed(),
-                         14, cfg.skin, cfg.palette);
+    if (isLocal2P && (ui.screen == AppScreen::Countdown || ui.goFlashTimerSec > 0.0f)) {
+        drawCountdownOverlay(bbx + VS_W / 2, bSky + (VISIBLE_ROWS * VS_CELL) / 2, ui);
+    }
+    drawChamferedHoldBox(bbx - SIDE_W, bSky, SIDE_W, 82, botEngine.hold(),
+                         !botEngine.holdUsed() && botEngine.isHoldAllowed(), 14, cfg.skin, cfg.palette);
     drawChamferedNextBox(bbx + VS_W, bSky, SIDE_W, 286, botEngine.nextQueue(), 5, 14, cfg.skin, cfg.palette);
     drawAnimatedCallout(bbx - 4, bSky + 98, botFx.callout);
     if (botEngine.stats().b2b >= 2) {
         drawB2BChargeBadge(bbx, bSky + 210, 118, botEngine.stats().b2b - 1, animTimeSec);
     }
 
-    std::snprintf(buf, sizeof(buf), "PPS %.2f   |   APM %.1f   |   TS:%d AS:%d PC:%d",
-                  botEngine.stats().pps, botEngine.stats().apm,
-                  botEngine.stats().tspins, botEngine.stats().allSpins, botEngine.stats().allClears);
+    std::snprintf(buf, sizeof(buf), "PPS %.2f   |   APM %.1f   |   ATK %d",
+                  botEngine.stats().pps, botEngine.stats().apm, botEngine.stats().attackSent);
     drawText(m_fontSmall, buf, bbx + VS_W / 2, bby + VS_H + 16, {255, 200, 210, 255}, 1);
+
+    // Curved Additive TETR.IO Attack Projectile Beams flying across arena!
+    drawAttackBeams(playerFx);
+    drawAttackBeams(botFx);
 }
 
 // ============================================================================
@@ -2021,7 +2162,7 @@ void SwitchRenderer::drawRoyale99Gameplay(const TetrisEngine& engine, const Boar
                   Royale99Sim::getBadgeMultiplier(royale.playerBadges()), royale.attackersCount());
     drawText(m_fontBody, buf, 640, 11, {234, 212, 119, 255}, 1);
 
-    // Center Player Board + Flush HOLD & NEXT (full assembly bounces/shakes together!)
+    // Center Player Board + Flush HOLD & NEXT
     int ox = 0, oy = 0;
     computeBoardMotionOffset(fx, animTimeSec, ox, oy);
     const int rbx = R_BX + ox;
@@ -2080,43 +2221,43 @@ void SwitchRenderer::drawRoyale99Gameplay(const TetrisEngine& engine, const Boar
     drawMiniWall(0, 22);
     drawMiniWall(49, 968);
 
+    drawAttackBeams(fx);
     drawText(m_fontSmall, royale.lastFeedText(), 640, R_BY + R_H + 22, {140, 229, 194, 255}, 1);
 }
 
 // ============================================================================
-// Title Screen (1-to-1 Match with src/components/TitleScreen.tsx + TetrioRibbon!)
+// Title Screen (Season 2 TETR.IO Ribbons + Touch Ready + Offline Music Player)
 // ============================================================================
 void SwitchRenderer::drawTitleScreen(const UiState& ui, const SaveRecords& rec, const GameConfig& cfg,
                                      const AudioManager& audio, float animTimeSec) {
     (void)animTimeSec;
 
-    // 1. Top TETR.IO Header Bar (height 54px, bg-black/80, border-b zinc-800)
+    // 1. Top TETR.IO Header Bar
     drawRectFilled(0, 0, LOGICAL_W, 54, 0, 0, 0, 205);
     drawRectFilled(0, 53, LOGICAL_W, 1, 39, 39, 42, 255);
 
     drawText(m_fontBody, "HOME", 28, 16, {228, 228, 231, 255});
     if (ui.titleView != TitleSubView::Home) {
         drawText(m_fontBody, ">", 96, 16, {113, 113, 122, 255});
-        drawText(m_fontBody, ui.titleView == TitleSubView::Solo ? "SOLO" : "MULTIPLAYER",
+        drawText(m_fontBody, ui.titleView == TitleSubView::Solo ? "SOLO & ZENITH" : "MULTIPLAYER OFFLINE",
                  118, 16, {82, 189, 147, 255});
     } else {
-        drawText(m_fontTiny, "SRS+ 180  ·  ALL-SPINS  ·  VINCEHD BOT  ·  99 CPU ARENA  ·  100% OFFLINE",
+        drawText(m_fontTiny, "SEASON 2 MANUAL  ·  ALL-MINI+  ·  B2B SURGE  ·  ZENITH TOWER  ·  HD RUMBLE  ·  100% OFFLINE",
                  114, 20, {113, 113, 122, 255});
     }
 
-    // Top-Right Career Rank Profile Plate (exact TitleScreen.tsx!)
+    // Top-Right Career Rank Profile Plate (18 Official Ranks D .. X+!)
     const RankMeta& rm = trToRankMeta(rec.careerTr);
     drawRectFilled(976, 7, 276, 40, 14, 16, 24, 245);
     drawRectOutline(976, 7, 276, 40, 63, 63, 70, 240);
-    drawText(m_fontTiny, "TETR.LAB PLAYER", 1192, 10, {255, 255, 255, 255}, 2);
+    drawText(m_fontTiny, "TETR.LAB NX v3.0", 1192, 10, {255, 255, 255, 255}, 2);
     drawText(m_fontTiny, std::to_string(rec.careerTr) + " TR  ·  " + rm.title, 1192, 26, {161, 161, 170, 255}, 2);
-    // Glowing Rank Box
     drawRectFilled(1200, 11, 44, 32, rm.color.r / 4, rm.color.g / 4, rm.color.b / 4, 255);
     drawRectOutline(1200, 11, 44, 32, rm.color.r, rm.color.g, rm.color.b, 255);
     drawRectOutline(1201, 12, 42, 30, rm.color.r, rm.color.g, rm.color.b, 160);
     drawText(m_fontBody, rm.tier, 1222, 16, {rm.color.r, rm.color.g, rm.color.b, 255}, 1);
 
-    // 2. Top Notice Row: Left Quick/Back Button + Center Dashed Amber Notice Banner
+    // 2. Top Notice Row
     if (ui.titleView != TitleSubView::Home) {
         drawRectFilled(28, 76, 130, 34, 0, 0, 0, 205);
         drawRectOutline(28, 76, 130, 34, 113, 113, 122, 240);
@@ -2124,15 +2265,15 @@ void SwitchRenderer::drawTitleScreen(const UiState& ui, const SaveRecords& rec, 
     } else {
         drawRectFilled(28, 76, 142, 34, 0, 0, 0, 195);
         drawRectOutline(28, 76, 142, 34, 82, 189, 147, 210);
-        drawText(m_fontSmall, "TETR.LAB NX", 99, 84, {82, 189, 147, 255}, 1);
+        drawText(m_fontSmall, "OFFLINE NX", 99, 84, {82, 189, 147, 255}, 1);
     }
 
-    char bannerBuf[192];
+    char bannerBuf[210];
     std::snprintf(bannerBuf, sizeof(bannerBuf),
-                  "RANK ATUAL: %s (%s)   ·   40L PB: %s   ·   BLITZ PB: %lld   ·   VS BOT WINS: %d   ·   99 BEST: #%d",
-                  rm.tier, rm.title,
+                  "RANK: %s   ·   ZENITH PB: %.0fm (%dF)   ·   40L PB: %s   ·   BLITZ PB: %lld   ·   99 BEST: #%d",
+                  rm.tier, rec.bestZenithAltitudeM, rec.bestZenithFloor,
                   rec.bestSprintMs > 0.0 ? formatTimeMs(rec.bestSprintMs).c_str() : "--:--.---",
-                  static_cast<long long>(rec.bestBlitzScore), rec.vsBotWins, rec.bestRoyalePlacement);
+                  static_cast<long long>(rec.bestBlitzScore), rec.bestRoyalePlacement);
     drawRectFilled(194, 74, 960, 38, 0, 0, 0, 155);
     drawDashedRect(194, 74, 960, 38, 234, 212, 119, 200);
     drawText(m_fontTiny, bannerBuf, 674, 86, {234, 212, 119, 255}, 1);
@@ -2142,82 +2283,110 @@ void SwitchRenderer::drawTitleScreen(const UiState& ui, const SaveRecords& rec, 
     constexpr int RIB_W = LOGICAL_W - RIB_X;
 
     if (ui.titleView == TitleSubView::Home) {
-        drawMenuRibbon(RIB_X, 144, RIB_W, 84, "MP", "MULTIPLAYER",
-                       "MODO 99 VS 98 CPUS COM DIFICULDADE AJUSTAVEL  ·  DUELO VS BOT VINCEHD",
-                       RibbonTone::Magenta, ui.titleCursor == 0, "99 + VS BOT", {255, 146, 181});
+        drawMenuRibbon(RIB_X, 144, RIB_W, 84, "MP", "MULTIPLAYER OFFLINE",
+                       "MODO 99 VS 98 CPUS  ·  DUELO VS BOT VINCEHD  ·  DUELO LOCAL 2 JOGADORES (2 JOY-CONS)",
+                       RibbonTone::Magenta, ui.titleCursor == 0, "99 · BOT · 2P", {255, 146, 181});
 
-        drawMenuRibbon(RIB_X, 244, RIB_W, 84, "1P", "SOLO",
-                       "40 LINES SPRINT  ·  BLITZ 2:00  ·  ZEN INFINITO  ·  ALL CLEAR",
+        drawMenuRibbon(RIB_X, 244, RIB_W, 84, "1P", "SOLO & ZENITH TOWER",
+                       "ZENITH TOWER (10 ANDARES + MODS)  ·  40 LINES  ·  BLITZ 2:00  ·  ZEN  ·  ALL CLEAR",
                        RibbonTone::Indigo, ui.titleCursor == 1,
-                       rec.bestSprintMs > 0.0 ? ("PB " + formatTimeMs(rec.bestSprintMs)) : "4 MODOS",
+                       rec.bestZenithAltitudeM > 0.0 ? ("QP " + std::to_string(static_cast<int>(rec.bestZenithAltitudeM)) + "m") : "5 MODOS",
                        {183, 173, 255});
 
         drawMenuRibbon(RIB_X, 344, RIB_W, 84, "DJ", "DOJO FOUR.LOL & SPINS",
                        "TREINE TSD, DT CANNON, Z / S / I / L / J-SPINS, 180° E PERFECT CLEAR",
                        RibbonTone::Emerald, ui.titleCursor == 2, "10 DRILLS", {148, 247, 180});
 
-        drawMenuRibbon(RIB_X, 444, RIB_W, 84, "CFG", "CONFIGURACOES, SKINS & CONTROLES",
-                       "HANDLING (DAS / ARR / SDF)  ·  REMAPEAR BOTOES  ·  AUDIO & MUSICA SD",
+        drawMenuRibbon(RIB_X, 444, RIB_W, 84, "CFG", "CONFIGURACOES, HANDLING & HD RUMBLE",
+                       "DAS / ARR / DCD / SDF EM FRAMES  ·  ALL-MINI+  ·  B2B SURGE  ·  REMAPEAR & AUDIO SD",
                        RibbonTone::Cobalt, ui.titleCursor == 3, "SAVE.CFG", {134, 196, 255});
     } else if (ui.titleView == TitleSubView::Multiplayer) {
-        drawMenuRibbon(RIB_X, 152, RIB_W, 92, "99", "MODO 99  ·  BATTLE ROYALE CPU",
+        drawMenuRibbon(RIB_X, 126, RIB_W, 76, "99", "MODO 99  ·  BATTLE ROYALE CPU",
                        "ENFRENTE 98 CPUS EM TEMPO REAL  ·  ALVOS [ZL/ZR]  ·  BADGES & K.O.s",
                        RibbonTone::Magenta, ui.titleCursor == 0, "JOGAR 99", {255, 255, 255});
 
-        // Inline Difficulty Ribbon Strip for Mode 99 (exact TitleScreen.tsx!)
-        drawRectFilled(RIB_X, 252, RIB_W, 44, 0, 0, 0, 198);
-        drawRectFilled(RIB_X, 252, 4, 44, 255, 79, 135, 230);
-        drawText(m_fontTiny, "DIFICULDADE DOS 98 CPUS [ESQ / DIR]:", RIB_X + 20, 267, {212, 212, 216, 255});
+        drawRectFilled(RIB_X, 206, RIB_W, 38, 0, 0, 0, 198);
+        drawRectFilled(RIB_X, 206, 4, 38, 255, 79, 135, 230);
+        drawText(m_fontTiny, "DIFICULDADE DOS 98 CPUS [ESQ / DIR]:", RIB_X + 20, 218, {212, 212, 216, 255});
         static constexpr const char* rNames[5] = {"FACIL", "NORMAL", "DIFICIL", "PRO", "EXTREMO"};
         static constexpr ColorRGB rCols[5] = {{71,227,122}, {56,150,255}, {245,196,56}, {255,106,26}, {244,77,94}};
         for (int i = 0; i < 5; ++i) {
             int cx = 560 + i * 116;
             bool act = (static_cast<int>(cfg.royaleDifficulty) == i);
-            drawRectFilled(cx, 260, 106, 28, act ? rCols[i].r : 16, act ? rCols[i].g : 18, act ? rCols[i].b : 24, 240);
-            drawRectOutline(cx, 260, 106, 28, act ? 255 : 63, act ? 255 : 63, act ? 255 : 70, 240);
-            drawText(m_fontTiny, rNames[i], cx + 53, 267, act ? SDL_Color{0, 0, 0, 255} : SDL_Color{212, 212, 216, 255}, 1);
+            drawRectFilled(cx, 212, 106, 26, act ? rCols[i].r : 16, act ? rCols[i].g : 18, act ? rCols[i].b : 24, 240);
+            drawRectOutline(cx, 212, 106, 26, act ? 255 : 63, act ? 255 : 63, act ? 255 : 70, 240);
+            drawText(m_fontTiny, rNames[i], cx + 53, 218, act ? SDL_Color{0, 0, 0, 255} : SDL_Color{212, 212, 216, 255}, 1);
         }
 
-        drawMenuRibbon(RIB_X, 326, RIB_W, 92, "BOT", "VS BOT  ·  VINCEHD AI",
-                       "DUELO 1V1 PRO  ·  BFS T-SPINS, QUADS 9-0/6-3, BEAM SEARCH 3-PLY E DOWNSTACK",
+        drawMenuRibbon(RIB_X, 258, RIB_W, 76, "BOT", "VS BOT  ·  VINCEHD AI",
+                       "DUELO 1V1 PRO  ·  BFS T-SPINS, B2B SURGE, GARBAGE TRAVEL 20F E DOWNSTACK",
                        RibbonTone::Indigo, ui.titleCursor == 1, "DESAFIAR", {255, 255, 255});
 
-        // Inline Difficulty Ribbon Strip for VS Bot
-        drawRectFilled(RIB_X, 426, RIB_W, 44, 0, 0, 0, 198);
-        drawRectFilled(RIB_X, 426, 4, 44, 126, 111, 242, 230);
-        drawText(m_fontTiny, "NIVEL DO BOT [ESQ / DIR]:", RIB_X + 20, 441, {212, 212, 216, 255});
+        drawRectFilled(RIB_X, 338, RIB_W, 38, 0, 0, 0, 198);
+        drawRectFilled(RIB_X, 338, 4, 38, 126, 111, 242, 230);
+        drawText(m_fontTiny, "NIVEL DO BOT [ESQ / DIR]:", RIB_X + 20, 350, {212, 212, 216, 255});
         static constexpr const char* bNames[4] = {"FACIL 1.0", "MEDIO 1.8", "DIFICIL 2.8", "PRO 4.2"};
         static constexpr ColorRGB bCols[4] = {{71,227,122}, {56,150,255}, {245,196,56}, {255,79,135}};
         for (int i = 0; i < 4; ++i) {
             int cx = 560 + i * 144;
             bool act = (static_cast<int>(cfg.botDifficulty) == i);
-            drawRectFilled(cx, 434, 134, 28, act ? bCols[i].r : 16, act ? bCols[i].g : 18, act ? bCols[i].b : 24, 240);
-            drawRectOutline(cx, 434, 134, 28, act ? 255 : 63, act ? 255 : 63, act ? 255 : 70, 240);
-            drawText(m_fontTiny, bNames[i], cx + 67, 441, act ? SDL_Color{0, 0, 0, 255} : SDL_Color{212, 212, 216, 255}, 1);
+            drawRectFilled(cx, 344, 134, 26, act ? bCols[i].r : 16, act ? bCols[i].g : 18, act ? bCols[i].b : 24, 240);
+            drawRectOutline(cx, 344, 134, 26, act ? 255 : 63, act ? 255 : 63, act ? 255 : 70, 240);
+            drawText(m_fontTiny, bNames[i], cx + 67, 350, act ? SDL_Color{0, 0, 0, 255} : SDL_Color{212, 212, 216, 255}, 1);
         }
-    } else {
-        // SOLO view (exact TitleScreen.tsx SOLO ribbons!)
-        drawMenuRibbon(RIB_X, 144, RIB_W, 84, "40L", "40 LINES",
-                       "LIMPE 40 LINHAS NO MENOR TEMPO POSSIVEL COM CRONOMETRO EM MS E RANK C-SS",
-                       RibbonTone::Amber, ui.titleCursor == 0,
-                       rec.bestSprintMs > 0.0 ? ("PB " + formatTimeMs(rec.bestSprintMs)) : "SPRINT", {255, 240, 184});
 
-        drawMenuRibbon(RIB_X, 244, RIB_W, 84, "BLZ", "BLITZ",
-                       "2 MINUTOS DE PONTUACAO MAXIMA COM GRAVIDADE CRESCENTE, B2B CHARGE E SPINS",
-                       RibbonTone::Crimson, ui.titleCursor == 1,
+        drawMenuRibbon(RIB_X, 392, RIB_W, 82, "2P", "DUELO LOCAL 2P  ·  MESMO CONSOLE",
+                       "CONECTE 2 PRO CONTROLLERS OU 2 JOY-CONS NA HORIZONTAL PARA 1V1 OFFLINE COM HD RUMBLE!",
+                       RibbonTone::Emerald, ui.titleCursor == 2, "P1 VS P2", {148, 247, 180});
+    } else {
+        // SOLO & ZENITH view (5 Official TETR.IO Solo Modes!)
+        char zBadge[48];
+        if (rec.bestZenithAltitudeM > 0.0) {
+            std::snprintf(zBadge, sizeof(zBadge), "PB %.0fm (%dF)", rec.bestZenithAltitudeM, rec.bestZenithFloor);
+        } else {
+            std::snprintf(zBadge, sizeof(zBadge), "10 ANDARES");
+        }
+        drawMenuRibbon(RIB_X, 124, RIB_W, 70, "QP", "ZENITH TOWER  ·  QUICK PLAY S2",
+                       "ESCALADA ATE 1650M+  ·  [ESQ/DIR] ESCOLHER TAROT MOD  ·  [ZL/ZR] LIGAR/DESLIGAR MOD",
+                       RibbonTone::Amber, ui.titleCursor == 0, zBadge, {255, 240, 184});
+
+        // Inline Tarot Mod Strip under Zenith Tower
+        drawRectFilled(RIB_X, 196, RIB_W, 34, 0, 0, 0, 204);
+        drawRectFilled(RIB_X, 196, 4, 34, 250, 204, 21, 235);
+        drawText(m_fontTiny, "MODS [ESQ/DIR + ZL/ZR]:", RIB_X + 16, 206, {212, 212, 216, 255});
+        static constexpr const char* mNames[8] = {
+            "EXPERT", "NO HOLD", "MESSIER", "GRAVITY", "VOLATILE", "2-HOLE", "INVIS", "ALL-SPIN"
+        };
+        for (int m = 0; m < 8; ++m) {
+            int cx = 420 + m * 104;
+            bool on = (cfg.zenithMods & (1u << m)) != 0;
+            bool cur = (ui.titleCursor == 0 && ui.zenithModCursor == m);
+            drawRectFilled(cx, 201, 96, 24, on ? 234 : 18, on ? 179 : 20, on ? 8 : 28, 240);
+            drawRectOutline(cx, 201, 96, 24, cur ? 255 : (on ? 250 : 58), cur ? 255 : (on ? 204 : 62), cur ? 255 : (on ? 21 : 74), 245);
+            drawText(m_fontTiny, mNames[m], cx + 48, 206, on ? SDL_Color{0, 0, 0, 255} : SDL_Color{212, 212, 216, 255}, 1);
+        }
+
+        drawMenuRibbon(RIB_X, 240, RIB_W, 72, "40L", "40 LINES",
+                       "LIMPE 40 LINHAS NO MENOR TEMPO POSSIVEL COM CRONOMETRO EM MS E RANK D..X+",
+                       RibbonTone::Cobalt, ui.titleCursor == 1,
+                       rec.bestSprintMs > 0.0 ? ("PB " + formatTimeMs(rec.bestSprintMs)) : "SPRINT", {184, 224, 255});
+
+        drawMenuRibbon(RIB_X, 322, RIB_W, 72, "BLZ", "BLITZ",
+                       "2 MINUTOS DE PONTUACAO MAXIMA COM CURVA OFICIAL DE 15 NIVEIS ATE 20G",
+                       RibbonTone::Crimson, ui.titleCursor == 2,
                        rec.bestBlitzScore > 0 ? ("PB " + std::to_string(rec.bestBlitzScore)) : "2:00", {255, 210, 214});
 
-        drawMenuRibbon(RIB_X, 344, RIB_W, 84, "ZEN", "ZEN",
-                       "TREINO INFINITO SEM GAME OVER E GRAVIDADE CUSTOMIZAVEL",
-                       RibbonTone::Indigo, ui.titleCursor == 2, "INFINITO", {220, 216, 255});
+        drawMenuRibbon(RIB_X, 404, RIB_W, 72, "ZEN", "ZEN",
+                       "TREINO INFINITO SEM GAME OVER COM GRAVIDADE E FINESSE EM TEMPO REAL",
+                       RibbonTone::Indigo, ui.titleCursor == 3, "INFINITO", {220, 216, 255});
 
-        drawMenuRibbon(RIB_X, 444, RIB_W, 84, "PC", "ALL CLEAR",
-                       "ENCADEIE PERFECT CLEARS COM TABULEIRO LIMPO E BONUS DE +10 ATK",
-                       RibbonTone::Emerald, ui.titleCursor == 3,
+        drawMenuRibbon(RIB_X, 486, RIB_W, 72, "PC", "ALL CLEAR",
+                       "ENCADEIE PERFECT CLEARS SEGUIDOS COM BONUS S2 (+5 ATK & MANTEM B2B)",
+                       RibbonTone::Emerald, ui.titleCursor == 4,
                        std::to_string(rec.totalAllClears) + " PCS", {189, 255, 216});
     }
 
-    // 4. Compact Floating Offline SD Music Bar (bottom-right above footer, matching MusicPlayerBar.tsx!)
+    // 4. Compact Floating Offline SD Music Bar (bottom-right above footer)
     drawRectFilled(678, 578, 576, 72, 10, 12, 18, 236);
     drawRectFilled(678, 578, 4, 72, 82, 189, 147, 255);
     drawRectOutline(678, 578, 576, 72, 54, 62, 78, 225);
@@ -2232,8 +2401,8 @@ void SwitchRenderer::drawTitleScreen(const UiState& ui, const SaveRecords& rec, 
     // 5. Bottom TETR.IO Footer Bar
     drawRectFilled(0, 668, LOGICAL_W, 52, 0, 0, 0, 225);
     drawRectFilled(0, 668, LOGICAL_W, 1, 39, 39, 42, 255);
-    drawText(m_fontSmall, "TETR.LAB NX   |   WELCOME TO TETR.LAB!", 28, 686, {244, 244, 245, 255});
-    drawText(m_fontTiny, "[A] CONFIRMAR   ·   [B] VOLTAR   ·   [+] CONFIG   ·   [-] SAIR HBMENU",
+    drawText(m_fontSmall, "TETR.LAB NX v3.0   |   100% OFFLINE SWITCH EDITION", 28, 686, {244, 244, 245, 255});
+    drawText(m_fontTiny, "[A / TOQUE] CONFIRMAR   ·   [B] VOLTAR   ·   [+] CONFIG   ·   [-] SAIR HBMENU",
              LOGICAL_W - 28, 688, {161, 161, 170, 255}, 2);
 }
 
@@ -2291,29 +2460,40 @@ void SwitchRenderer::drawPauseOverlay(const UiState& ui, const GameConfig& cfg, 
         }
     }
 
-    drawText(m_fontTiny, "[ESQ/DIR] Ajustar Musica e Volumes   ·   [A] Selecionar   ·   [B / +] Retomar",
+    drawText(m_fontTiny, "[ESQ/DIR] Ajustar Musica e Volumes   ·   [A / TOQUE] Selecionar   ·   [B / +] Retomar",
              640, MY + MH - 26, {161, 161, 170, 255}, 1);
 }
 
 // ============================================================================
-// Stylish Settings Screen (Handling Sliders, Skins, Offline Audio & Remaps)
+// Stylish Settings Screen (Frames+ms Handling, Season 2 Rules, HD Rumble & Remaps)
 // ============================================================================
 void SwitchRenderer::drawSettingsScreen(const UiState& ui, const GameConfig& cfg, const AudioManager& audio) {
-    // Top Header Bar
     drawRectFilled(0, 0, LOGICAL_W, 64, 0, 0, 0, 225);
     drawRectFilled(0, 63, LOGICAL_W, 2, 56, 150, 255, 230);
-    drawText(m_fontHeader, "CONFIGURACOES  ·  HANDLING, AUDIO & CONTROLES", 42, 16, {255, 255, 255, 255});
+    drawText(m_fontHeader, "CONFIGURACOES  ·  MANUAL TETR.IO S2, HD RUMBLE & CONTROLES", 42, 16, {255, 255, 255, 255});
     drawText(m_fontTiny, "sdmc:/switch/tetrio-nx/save.cfg", LOGICAL_W - 42, 24, {82, 189, 147, 255}, 2);
 
     struct Row { std::string label; std::string value; float slider = -1.0f; ColorRGB sliderCol{82, 189, 147}; };
-    char gBuf[32];
+    char dasBuf[48], arrBuf[48], dcdBuf[48], gBuf[32];
+    std::snprintf(dasBuf, sizeof(dasBuf), "%.1fF (%d ms)", cfg.dasMs / (1000.0f / 60.0f), cfg.dasMs);
+    if (cfg.arrMs == 0) std::snprintf(arrBuf, sizeof(arrBuf), "0.0F (0 ms INSTANT)");
+    else std::snprintf(arrBuf, sizeof(arrBuf), "%.1fF (%d ms)", cfg.arrMs / (1000.0f / 60.0f), cfg.arrMs);
+    std::snprintf(dcdBuf, sizeof(dcdBuf), "%.1fF (%d ms)", cfg.dcdMs / (1000.0f / 60.0f), cfg.dcdMs);
     std::snprintf(gBuf, sizeof(gBuf), "%.2f G", cfg.gravityG);
 
     const std::vector<Row> rows = {
-        {"DAS (Delayed Auto Shift)", std::to_string(cfg.dasMs) + " ms", (cfg.dasMs - 40) / 260.0f, {56, 150, 255}},
-        {"ARR (Auto Repeat Rate)", cfg.arrMs == 0 ? "0 ms (INSTANT)" : (std::to_string(cfg.arrMs) + " ms"), cfg.arrMs / 80.0f, {56, 150, 255}},
-        {"SDF (Soft Drop Factor)", cfg.sdf >= 41 ? "INFINITO" : (std::to_string(cfg.sdf) + "x"), (cfg.sdf - 1) / 40.0f, {56, 150, 255}},
+        {"DAS (Delayed Auto Shift · Padrao 10F)", dasBuf, (cfg.dasMs - 17) / 316.0f, {56, 150, 255}},
+        {"ARR (Auto Repeat Rate · Padrao 2F)", arrBuf, cfg.arrMs / 83.0f, {56, 150, 255}},
+        {"DCD (DAS Cut Delay · Padrao 1F)", dcdBuf, cfg.dcdMs / 333.0f, {56, 150, 255}},
+        {"SDF (Soft Drop Factor · Padrao 6x)", cfg.sdf >= 41 ? "INFINITO (20G)" : (std::to_string(cfg.sdf) + "x"), (cfg.sdf - 5) / 36.0f, {56, 150, 255}},
+        {"Cancelar DAS ao Inverter Direcao", cfg.cancelDasOnDirChange ? "ON" : "OFF", -1.0f, {56, 150, 255}},
+        {"Proteger Hard Drop Acidental (Janela 6F)", cfg.preventAccidentalHardDrop ? "ON" : "OFF", -1.0f, {56, 150, 255}},
+        {"Regra de Spins (Manual TETR.IO)", getSpinRuleName(cfg.spinRule), -1.0f, {213, 129, 211}},
+        {"B2B Surge Charging (Season 2 · x4+)", cfg.b2bCharging ? "ON (SURGE)" : "OFF (CLASSIC)", -1.0f, {72, 235, 224}},
+        {"7-Bag Stride (Evitar S/Z/O na 1a Peca)", cfg.stride7Bag ? "ON" : "OFF", -1.0f, {250, 204, 21}},
         {"Gravidade Base", gBuf, -1.0f, {56, 150, 255}},
+        {"Vibracao Switch HD Rumble", cfg.rumbleIntensity == 0 ? "OFF" : (std::to_string(cfg.rumbleIntensity) + "%"), cfg.rumbleIntensity / 100.0f, {255, 106, 26}},
+        {"Analogico Esquerdo Durante a Partida", cfg.stickGameplay ? "ON (DEADZONE SEGURA)" : "OFF (SO D-PAD)", -1.0f, {255, 106, 26}},
         {"Volume Efeitos Sonoros (SFX) · " + audio.audioStatusText(), std::to_string(cfg.sfxVolume) + "%", cfg.sfxVolume / 100.0f, {126, 111, 242}},
         {"Volume Musica Local (SD)", std::to_string(cfg.musicVolume) + "%", cfg.musicVolume / 100.0f, {82, 189, 147}},
         {"Musica Local SD (ON/OFF)", cfg.musicEnabled ? "LIGADA" : "DESLIGADA", -1.0f, {82, 189, 147}},
@@ -2335,10 +2515,9 @@ void SwitchRenderer::drawSettingsScreen(const UiState& ui, const GameConfig& cfg
         {"Botao: Hold", getSwitchButtonName(cfg.bindings.hold)},
         {"Botao: Reiniciar Rapido", getSwitchButtonName(cfg.bindings.restart)},
         {"Botao: Pausa / Menu", getSwitchButtonName(cfg.bindings.pause)},
-        {"RESTAURAR PADROES DE FABRICA", "[PRESSIONE A]"}
+        {"RESTAURAR PADROES TETR.IO (SEASON 2)", "[PRESSIONE A]"}
     };
 
-    // Framed Container
     drawRectFilled(48, 82, 1184, 574, 10, 12, 18, 232);
     drawRectOutline(48, 82, 1184, 574, 48, 54, 68, 225);
 
@@ -2360,19 +2539,19 @@ void SwitchRenderer::drawSettingsScreen(const UiState& ui, const GameConfig& cfg
                  sel ? SDL_Color{255, 255, 255, 255} : SDL_Color{185, 195, 212, 255});
 
         if (rows[idx].slider >= 0.0f) {
-            drawSliderBar(810, y + 13, 210, 14, rows[idx].slider, rows[idx].sliderCol);
+            drawSliderBar(780, y + 13, 190, 14, rows[idx].slider, rows[idx].sliderCol);
         }
 
         drawText(m_fontBody, waiting ? "PRESSIONE UM BOTAO..." : rows[idx].value, 1192, y + 9,
                  waiting ? SDL_Color{250, 204, 21, 255} : SDL_Color{140, 229, 194, 255}, 2);
     }
 
-    drawText(m_fontSmall, "[ESQ/DIR] Ajustar   ·   [A] Remapear / Alternar   ·   [B / +] Salvar e Voltar",
+    drawText(m_fontSmall, "[ESQ/DIR] Ajustar   ·   [A / TOQUE] Remapear / Alternar   ·   [B / +] Salvar e Voltar",
              640, 676, {161, 161, 170, 255}, 1);
 }
 
 // ============================================================================
-// Result Overlay with Glowing Rank C-..SS Card
+// Result Overlay with Glowing 18-Rank (D..X+) Card & Zenith / TR Summary
 // ============================================================================
 void SwitchRenderer::drawResultOverlay(const TetrisEngine& engine, const Royale99Sim& royale, const UiState& ui) {
     float slideT = std::clamp(ui.resultSlideElapsed / 0.36f, 0.0f, 1.0f);
@@ -2393,31 +2572,37 @@ void SwitchRenderer::drawResultOverlay(const TetrisEngine& engine, const Royale9
     std::string heading = "FIM DE JOGO";
     if (engine.mode() == GameMode::VsBot) {
         heading = ui.playerWonMatch ? "VITORIA VS BOT!" : "DERROTA VS BOT";
+    } else if (engine.mode() == GameMode::LocalVs2P) {
+        heading = ui.playerWonMatch ? "JOGADOR 1 (P1) VENCEU!" : "JOGADOR 2 (P2) VENCEU!";
     } else if (engine.mode() == GameMode::Royale99) {
         heading = (royale.playerPlacement() == 1)
             ? "TETRIS MAXIMUS (#1 / 99)!"
             : ("MODO 99  ·  POSICAO #" + std::to_string(royale.playerPlacement()));
+    } else if (engine.mode() == GameMode::ZenithTower) {
+        heading = std::string("ZENITH TOWER  ·  ") + getZenithFloorName(engine.stats().zenithFloor);
     } else if (!engine.isTopOut()) {
         heading = "CORRIDA CONCLUIDA!";
     }
 
     drawText(m_fontHeader, heading, 640, RY + 24, {255, 255, 255, 255}, 1);
 
-    // Glowing Rank Box
+    // Glowing Rank Box (D .. X+)
     drawRectFilled(555, RY + 72, 170, 74, rc.r / 5, rc.g / 5, rc.b / 5, 255);
     drawRectOutline(555, RY + 72, 170, 74, rc.r, rc.g, rc.b, 255);
     drawText(m_fontBig, std::string("RANK ") + ui.lastRunRank.tier, 640, RY + 86, {rc.r, rc.g, rc.b, 255}, 1);
+
+    std::string deltaStr = (ui.trDelta >= 0 ? "+" : "") + std::to_string(ui.trDelta) + " TR";
+    if (ui.rankPromoted) deltaStr += "  ·  RANK UP!";
     if (ui.newPersonalBest) {
-        drawRectFilled(486, RY + 153, 308, 26, 60, 44, 8, 245);
-        drawRectOutline(486, RY + 153, 308, 26, 250, 204, 21, 255);
-        drawText(m_fontSmall, "NEW PERSONAL BEST!  ·  " + std::to_string(ui.lastRunRank.tr) + " TR",
+        drawRectFilled(456, RY + 153, 368, 26, 60, 44, 8, 245);
+        drawRectOutline(456, RY + 153, 368, 26, 250, 204, 21, 255);
+        drawText(m_fontSmall, "NEW PERSONAL BEST!  ·  " + std::to_string(ui.lastRunRank.tr) + " TR (" + deltaStr + ")",
                  640, RY + 157, {250, 204, 21, 255}, 1);
     } else {
-        drawText(m_fontTiny, std::to_string(ui.lastRunRank.tr) + " TR",
-                 640, RY + 158, {161, 161, 170, 255}, 1);
+        drawText(m_fontTiny, std::to_string(ui.lastRunRank.tr) + " TR  (" + deltaStr + ")",
+                 640, RY + 158, ui.rankPromoted ? SDL_Color{82, 232, 168, 255} : SDL_Color{161, 161, 170, 255}, 1);
     }
 
-    // 4 Stat Tiles
     const auto& st = engine.stats();
     auto drawStatTile = [&](int x, int y, int w, const char* label, const std::string& val, SDL_Color vc) {
         drawRectFilled(x, y, w, 66, 16, 19, 28, 240);
@@ -2426,21 +2611,29 @@ void SwitchRenderer::drawResultOverlay(const TetrisEngine& engine, const Royale9
         drawText(m_fontHeader, val, x + 14, y + 30, vc);
     };
 
-    char buf[64];
+    char buf[96];
     drawStatTile(RX + 36, RY + 196, 294, "TEMPO", formatTimeMs(st.elapsedMs), {255, 255, 255, 255});
-    drawStatTile(RX + 350, RY + 196, 294, "SCORE", std::to_string(st.score), {234, 212, 119, 255});
+    if (engine.mode() == GameMode::ZenithTower) {
+        std::snprintf(buf, sizeof(buf), "%.1f m (%dF)", st.altitudeM, st.zenithFloor);
+        drawStatTile(RX + 350, RY + 196, 294, "ALTITUDE MAXIMA", buf, {250, 204, 21, 255});
+    } else {
+        drawStatTile(RX + 350, RY + 196, 294, "SCORE", std::to_string(st.score), {234, 212, 119, 255});
+    }
     std::snprintf(buf, sizeof(buf), "%.2f PPS  ·  %.1f APM", st.pps, st.apm);
     drawStatTile(RX + 36, RY + 276, 294, "VELOCIDADE & ATAQUE", buf, {82, 189, 147, 255});
-    std::snprintf(buf, sizeof(buf), "%dT  %dALL  %dPC  C%d", st.tspins, st.allSpins, st.allClears, st.maxCombo);
-    drawStatTile(RX + 350, RY + 276, 294, "SPINS · PC · COMBO", buf, {213, 129, 211, 255});
+    std::snprintf(buf, sizeof(buf), "%dT %dA %dPC · F:%.0f%%", st.tspins, st.allSpins, st.allClears, st.finessePercent);
+    drawStatTile(RX + 350, RY + 276, 294, "SPINS · PC · FINESSE", buf, {213, 129, 211, 255});
 
     if (engine.mode() == GameMode::Royale99) {
         std::snprintf(buf, sizeof(buf), "K.O.s: %d   |   BADGES: %d   |   DIFICULDADE: %s",
                       royale.playerKos(), royale.playerBadges(), getRoyaleDifficultyName(royale.difficulty()));
         drawText(m_fontSmall, buf, 640, RY + 368, {250, 204, 21, 255}, 1);
+    } else if (st.surgesReleased > 0 || st.maxB2B >= 2) {
+        std::snprintf(buf, sizeof(buf), "MAX B2B: x%d   |   SURGES LIBERADOS: %d   |   MAX COMBO: %d",
+                      std::max(0, st.maxB2B - 1), st.surgesReleased, st.maxCombo);
+        drawText(m_fontSmall, buf, 640, RY + 368, {96, 235, 255, 255}, 1);
     }
 
-    // Action Buttons
     drawRectFilled(RX + 90, RY + 432, 230, 44, 82, 189, 147, 255);
     drawText(m_fontBody, "[A] JOGAR NOVAMENTE", RX + 205, RY + 444, {0, 0, 0, 255}, 1);
 
@@ -2459,7 +2652,6 @@ void SwitchRenderer::renderFrame(const TetrisEngine& playerEngine,
                                  const SaveRecords& rec,
                                  const UiState& ui,
                                  float animTimeSec) {
-    // Ensure 64x64 GPU mino & ghost textures match the current skin & palette
     ensureMinoTextures(cfg.skin, cfg.palette);
 
     if (ui.screen == AppScreen::Title || ui.screen == AppScreen::Settings) {
@@ -2473,7 +2665,7 @@ void SwitchRenderer::renderFrame(const TetrisEngine& playerEngine,
     } else if (ui.screen == AppScreen::Settings) {
         drawSettingsScreen(ui, cfg, audio);
     } else {
-        if (playerEngine.mode() == GameMode::VsBot) {
+        if (playerEngine.mode() == GameMode::VsBot || playerEngine.mode() == GameMode::LocalVs2P) {
             drawVsBotGameplay(playerEngine, playerFx, botEngine, botFx, cfg, ui, animTimeSec);
         } else if (playerEngine.mode() == GameMode::Royale99) {
             drawRoyale99Gameplay(playerEngine, playerFx, royale, cfg, ui, animTimeSec);
@@ -2492,3 +2684,4 @@ void SwitchRenderer::renderFrame(const TetrisEngine& playerEngine,
 }
 
 } // namespace tetrio
+

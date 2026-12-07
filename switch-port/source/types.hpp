@@ -13,7 +13,10 @@ constexpr int BUFFER_ROWS = 20;
 constexpr int TOTAL_ROWS = VISIBLE_ROWS + BUFFER_ROWS; // 10x40 competitive matrix
 constexpr double BLITZ_DURATION_MS = 120000.0;         // 2:00 minutes
 constexpr int MAX_LOCK_RESETS = 15;
-constexpr double DEFAULT_LOCK_DELAY_MS = 500.0;
+constexpr double DEFAULT_LOCK_DELAY_MS = 500.0;        // 30 frames at 60Hz
+constexpr double GARBAGE_TRAVEL_DELAY_MS = 333.33;     // 20 frames at 60Hz (TETR.IO standard)
+constexpr double ACCIDENTAL_HD_WINDOW_MS = 100.0;      // 6 frames post-auto-lock safety window
+constexpr int OPENER_PHASE_PIECES = 14;                // First 14 pieces opener defense window
 
 enum class PieceType : int8_t {
     None = -1,
@@ -38,7 +41,35 @@ enum class SpinKind : uint8_t {
     TSpin = 1,
     TSpinMini = 2,
     AllSpin = 3,
-    Spin180 = 4
+    Spin180 = 4,
+    AllSpinMini = 5 // TETR.IO Season 2 All-Mini+ immobile non-T spin (keeps/adds B2B, 0 single atk)
+};
+
+inline constexpr bool isAnySpin(SpinKind s) {
+    return s != SpinKind::None;
+}
+
+inline constexpr bool isMiniSpin(SpinKind s) {
+    return s == SpinKind::TSpinMini || s == SpinKind::AllSpinMini;
+}
+
+enum class SpinRule : uint8_t {
+    AllMiniPlus = 0, // Official TETR.IO Season 2 default (3-corner T + immobile T mini + immobile IJLSZ mini)
+    AllSpin = 1,     // Full All-Spin damage on immobile IJLSZ
+    TSpinOnly = 2    // Classic 3-corner T-Spin only (enforced automatically in Blitz)
+};
+
+// Official TETR.IO Season 2 Zenith Tower (Quick Play) Tarot Mod bitflags (100% offline)
+enum ZenithModFlag : uint16_t {
+    ZenithMod_None       = 0,
+    ZenithMod_Expert     = (1u << 0), // Faster attacks, +35% climb rate, stricter messiness
+    ZenithMod_NoHold     = (1u << 1), // Disables Hold piece
+    ZenithMod_Messier    = (1u << 2), // High garbage hole messiness per line
+    ZenithMod_Gravity    = (1u << 3), // Heavy escalating gravity (0.35G -> 20G)
+    ZenithMod_Volatile   = (1u << 4), // 2x garbage sent & 2x garbage received
+    ZenithMod_DoubleHole = (1u << 5), // Garbage spawns with 2 holes per row
+    ZenithMod_Invisible  = (1u << 6), // Locked stack minos fade invisible (glimpsed on clear)
+    ZenithMod_AllSpin    = (1u << 7)  // Full All-Spin rule + spin climb bonus
 };
 
 enum class GameMode : uint8_t {
@@ -48,7 +79,9 @@ enum class GameMode : uint8_t {
     Royale99 = 3,
     Zen = 4,
     Dojo = 5,
-    AllClear = 6
+    AllClear = 6,
+    ZenithTower = 7, // Season 2 Quick Play / Zenith Tower (10 Floors, Altitude, Mods, Fatigue)
+    LocalVs2P = 8    // Offline Couch 1v1 on Switch (2 Controllers / Dual Horizontal Joy-Con)
 };
 
 enum class BotDifficulty : uint8_t {
@@ -119,6 +152,13 @@ struct CellCoord {
     int y;
 };
 
+struct GarbagePacket {
+    int lines = 0;
+    double travelRemainingMs = 0.0; // > 0 while traveling (yellow), <= 0 when ready to enter (red)
+    int holeCol = 4;
+    int holeCol2 = -1;              // >= 0 when Double Hole mod is active
+};
+
 // Switch HidNpadButton bitmasks stored directly as uint64_t for zero-dependency portability
 struct ButtonBindings {
     uint64_t moveLeft   = (1ULL << 12); // HidNpadButton_Left
@@ -134,16 +174,26 @@ struct ButtonBindings {
 };
 
 struct GameConfig {
-    int dasMs = 133;             // 40..300 ms
-    int arrMs = 10;              // 0..80 ms (0 = instant wall teleport)
-    int sdf = 20;                // 1..41 (41 = Infinity / Instant)
-    float gravityG = 0.02f;      // 0.0, 0.02, 0.08, 0.25, 0.5, 1.0, 5.0, 20.0
-    int sfxVolume = 80;          // 0..100 (independent from music volume)
-    int musicVolume = 60;        // 0..100 (local SD card music via SDL2_mixer)
-    bool musicEnabled = true;    // Play local SD card tracks (.ogg/.mp3/.wav)
-    bool musicShuffle = true;    // Fisher-Yates shuffle bag without immediate repeats
+    // Official TETR.IO Manual Handling Defaults: DAS 10F (167ms), ARR 2F (33ms), DCD 1F (17ms), SDF 6x
+    int dasMs = 167;                        // 17..333 ms (1.0F..20.0F)
+    int arrMs = 33;                         // 0..83 ms   (0.0F..5.0F, 0 = instant wall teleport)
+    int dcdMs = 17;                         // 0..333 ms  (0.0F..20.0F DAS Cut Delay on rotate/spawn)
+    int sdf = 6;                            // 5..41      (41 = Infinity / Instant 20G soft drop)
+    bool cancelDasOnDirChange = true;       // Reset DAS charge when reversing direction
+    bool preventAccidentalHardDrop = true;  // Ignore Hard Drop for 100ms (6F) after gravity auto-lock
+    SpinRule spinRule = SpinRule::AllMiniPlus; // Official Season 2 spin detection rule
+    bool b2bCharging = true;                // Season 2 B2B Surge Charging (releases triple wave on break at B2B>=4)
+    bool stride7Bag = false;                // Prevent S/Z/O as opening piece in 40L/Sprint
+    float gravityG = 0.02f;                 // 0.02G default (1 cell per 50 frames, exact TETR.IO 40L/TL base)
+    int sfxVolume = 80;                     // 0..100 (independent from music volume)
+    int musicVolume = 60;                   // 0..100 (local SD card music via SDL2_mixer)
+    int rumbleIntensity = 75;               // 0..100 (Switch HD Rumble intensity; 0 = OFF)
+    bool stickGameplay = false;             // Enable Left Analog Stick during active gameplay (with strict deadzone)
+    bool musicEnabled = true;               // Play local SD card tracks (.ogg/.mp3/.wav)
+    bool musicShuffle = true;               // Fisher-Yates shuffle bag without immediate repeats
     bool showGhost = true;
-    bool finesseFaultSfx = true; // Play finessefault.ogg when piece uses suboptimal keys
+    bool finesseFaultSfx = true;            // Play finessefault.ogg when piece uses suboptimal keys
+    uint16_t zenithMods = 0;                // Selected Tarot Mods bitmask for Zenith Tower
     BotDifficulty botDifficulty = BotDifficulty::VinceHD;
     RoyaleDifficulty royaleDifficulty = RoyaleDifficulty::Normal;
     MinoSkin skin = MinoSkin::TetrioBevel;
@@ -152,13 +202,15 @@ struct GameConfig {
 };
 
 struct SaveRecords {
-    double bestSprintMs = 0.0;   // 0.0 = no record yet
+    double bestSprintMs = 0.0;       // 0.0 = no record yet
     int64_t bestBlitzScore = 0;
     int vsBotWins = 0;
     int bestRoyalePlacement = 99;
     int totalAllClears = 0;
-    int careerTr = 10000;        // Career Tetra Rating (5000..25000 -> C-..SS)
+    int careerTr = 10000;            // Career Tetra Rating (0..25000 -> D..X+)
     uint32_t dojoMasteredMask = 0;
+    double bestZenithAltitudeM = 0.0;
+    int bestZenithFloor = 1;
 };
 
 struct ClearEvent {
@@ -173,9 +225,10 @@ struct ClearEvent {
     bool isB2B = false;
     int b2bCount = 0;
     bool b2bBroken = false;
+    int surgeLinesReleased = 0;      // Season 2 B2B Surge lines fired on B2B>=4 break
     int combo = -1;
     bool comboBroken = false;
-    int attack = 0;
+    int attack = 0;                  // Total attack (clear + surge)
     int attackCanceled = 0;
     int attackOutgoing = 0;
     int garbageReceived = 0;
@@ -185,6 +238,10 @@ struct ClearEvent {
     bool zenAutoCleared = false;
     bool finesseFault = false;
     bool leveledUp = false;
+    bool clearedGarbage = false;
+    bool garbageSpecialBonus = false;
+    bool clutchClear = false;        // Saved impending block-out via line clear
+    int floorReached = 0;            // >0 when reaching a new Zenith Tower floor (2..10)
 };
 
 struct LiveStats {
@@ -202,6 +259,8 @@ struct LiveStats {
     int maxCombo = 0;
     int b2b = 0;
     int maxB2B = 0;
+    int surgeCharged = 0;            // >=4 when Season 2 B2B Surge is armed
+    int surgesReleased = 0;
     int tspins = 0;
     int allSpins = 0;
     int spins180 = 0;
@@ -211,6 +270,11 @@ struct LiveStats {
     int finesseFaults = 0;
     int perfectPieces = 0;
     double finessePercent = 100.0;
+    // Zenith Tower (Quick Play) live telemetry
+    double altitudeM = 0.0;
+    int zenithFloor = 1;
+    double climbSpeed = 1.0;         // Rank 1.0 .. 12.0 (each rank = +0.25 m/s passive)
+    int fatigueStage = 0;            // 0..5 (triggers at 8:00, 9:00, 10:00, 11:00, 12:00)
 };
 
 struct DrillStage {
@@ -278,19 +342,19 @@ struct HardDropTrail {
     std::array<CellCoord, 4> cells{};
     int startY = 0;
     ColorRGB color{255, 255, 255};
-    float elapsed = 0.0f; // 0 .. 0.16s (alpha 0.35 -> 0)
+    float elapsed = 0.0f;
 };
 
 struct LockFlash {
     bool active = false;
     std::array<CellCoord, 4> cells{};
-    float elapsed = 0.0f; // 0 .. 0.10s (alpha 0.60 -> 0)
+    float elapsed = 0.0f;
 };
 
 struct LineFlash {
     bool active = false;
     int boardRow = 0;
-    float elapsed = 0.0f; // 0 .. 0.12s (vertical height 100% -> 0%)
+    float elapsed = 0.0f;
 };
 
 struct DamageNumber {
@@ -298,9 +362,20 @@ struct DamageNumber {
     int value = 0;
     float x = 0.0f;
     float y = 0.0f;
-    float elapsedSinceHit = 0.0f; // Spike accumulation window < 1.5s
-    float popElapsed = 0.10f;     // 0 .. 0.10s (scale 1.6 -> 1.0)
+    float elapsedSinceHit = 0.0f;
+    float popElapsed = 0.10f;
     float riseOffset = 0.0f;
+};
+
+struct AttackBeam {
+    bool active = false;
+    float startX = 0.0f, startY = 0.0f;
+    float ctrlX = 0.0f, ctrlY = 0.0f;
+    float endX = 0.0f, endY = 0.0f;
+    float elapsed = 0.0f;
+    float duration = 0.34f;
+    int strength = 1;
+    ColorRGB color{255, 92, 128};
 };
 
 struct SideCallout {
@@ -320,20 +395,25 @@ struct BoardVisualFx {
     float velX = 0.0f, velY = 0.0f;
     float shakeTrauma = 0.0f;
     float zenFlashAlpha = 0.0f;
+    float invisibleRevealTimer = 0.0f;  // Brief glimpse on clear when Invisible mod is active
     float lockProgress = 0.0f;
-    float b2bBreakFlashElapsed = -1.0f; // < 0 inactive, 0..0.24s red border flash
+    float b2bBreakFlashElapsed = -1.0f;
     int b2bLevel = 0;
+    int surgeCharged = 0;
     int maxStackHeight = 0;
     bool inDanger = false;
     bool hyperDanger = false;
     float boardAppearProgress = 1.0f;
     float levelUpBannerTimer = 0.0f;
     int levelUpNumber = 1;
+    std::string bannerTitle;
+    std::string bannerSub;
     HardDropTrail trail{};
     // Pre-allocated zero-allocation 60 FPS pools
     std::array<LockFlash, 4> lockFlashes{};
     std::array<LineFlash, 8> lineFlashes{};
     std::array<DamageNumber, 6> damageNumbers{};
+    std::array<AttackBeam, 8> attackBeams{};
     int activeSpikeIdx = -1;
     std::array<Particle, 192> particles{};
     TopOutExplosion explosion{};
@@ -362,15 +442,62 @@ inline ColorRGB getPaletteColor(ColorPaletteId pal, PieceType p) {
 
 inline const char* getModeName(GameMode m) {
     switch (m) {
-        case GameMode::Sprint40: return "40 LINES";
-        case GameMode::Blitz:    return "BLITZ (2:00)";
-        case GameMode::VsBot:    return "VS BOT (VINCEHD)";
-        case GameMode::Royale99: return "MODO 99 (98 CPUS)";
-        case GameMode::Zen:      return "ZEN";
-        case GameMode::Dojo:     return "DOJO FOUR.LOL";
-        case GameMode::AllClear: return "ALL CLEAR";
+        case GameMode::Sprint40:    return "40 LINES";
+        case GameMode::Blitz:       return "BLITZ (2:00)";
+        case GameMode::VsBot:       return "VS BOT (VINCEHD)";
+        case GameMode::Royale99:    return "MODO 99 (98 CPUS)";
+        case GameMode::Zen:         return "ZEN";
+        case GameMode::Dojo:        return "DOJO FOUR.LOL";
+        case GameMode::AllClear:    return "ALL CLEAR";
+        case GameMode::ZenithTower: return "ZENITH TOWER (QP)";
+        case GameMode::LocalVs2P:   return "DUELO LOCAL 2P";
     }
     return "40 LINES";
+}
+
+inline const char* getSpinRuleName(SpinRule r) {
+    switch (r) {
+        case SpinRule::AllMiniPlus: return "ALL-MINI+ (S2 OFICIAL)";
+        case SpinRule::AllSpin:     return "ALL-SPIN COMPLETO";
+        case SpinRule::TSpinOnly:   return "T-SPIN APENAS";
+    }
+    return "ALL-MINI+ (S2 OFICIAL)";
+}
+
+inline int getZenithFloorFromAltitude(double altitudeM) {
+    static constexpr double thresholds[10] = {
+        0.0, 50.0, 150.0, 300.0, 450.0, 650.0, 850.0, 1100.0, 1350.0, 1650.0
+    };
+    int floor = 1;
+    for (int i = 0; i < 10; ++i) {
+        if (altitudeM >= thresholds[i]) floor = i + 1;
+    }
+    return floor;
+}
+
+inline double getZenithNextFloorAltitude(int floor) {
+    static constexpr double nextAlt[10] = {
+        50.0, 150.0, 300.0, 450.0, 650.0, 850.0, 1100.0, 1350.0, 1650.0, 2500.0
+    };
+    int idx = (floor < 1) ? 0 : ((floor > 10) ? 9 : (floor - 1));
+    return nextAlt[idx];
+}
+
+inline const char* getZenithFloorName(int floor) {
+    static constexpr const char* names[10] = {
+        "1F · HALL OF BEGINNINGS",
+        "2F · THE HOTEL",
+        "3F · THE CASINO",
+        "4F · THE ARENA",
+        "5F · THE MUSEUM",
+        "6F · ABANDONED OFFICES",
+        "7F · THE LABORATORY",
+        "8F · THE CORE",
+        "9F · CORRUPTION",
+        "10F · PLATFORM OF THE GODS"
+    };
+    int idx = (floor < 1) ? 0 : ((floor > 10) ? 9 : (floor - 1));
+    return names[idx];
 }
 
 inline const char* getBotDifficultyName(BotDifficulty d) {
@@ -389,7 +516,7 @@ inline const char* getRoyaleDifficultyName(RoyaleDifficulty d) {
         case RoyaleDifficulty::Normal:  return "NORMAL";
         case RoyaleDifficulty::Hard:    return "DIFICIL";
         case RoyaleDifficulty::Pro:     return "PRO (SS)";
-        case RoyaleDifficulty::Extreme: return "EXTREMO (X)";
+        case RoyaleDifficulty::Extreme: return "EXTREMO (X+)";
     }
     return "NORMAL";
 }

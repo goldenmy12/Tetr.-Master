@@ -65,6 +65,12 @@ public:
     void playComboBreak();
     void playGarbageRise();
     void playGarbageSmash();
+    void playDamageAlert();
+    void playGarbageCancel(bool fullOffset);
+    void playSurgeRelease(int surgeLines);
+    void playSpikeThunder(int attack);
+    void playRankChange(bool promoted);
+    void playZenithFloorUp();
     void playKO();
     void playWarning(bool hyper = false);
     void playClutch();
@@ -117,6 +123,15 @@ private:
         AllClear,
         GarbageRise,
         GarbageSmash,
+        DamageAlert,
+        Counter,
+        Offset,
+        SurgeFire,
+        ThunderSmall,
+        ThunderBig,
+        RankRaise,
+        RankLower,
+        ZenithWhirl,
         KO,
         Warning,
         HyperAlert,
@@ -172,6 +187,7 @@ private:
     uint32_t m_lastSoftDropMs = 0;
     uint32_t m_lastWallHitMs = 0;
     uint32_t m_lastVolBlipMs = 0;
+    uint32_t m_lastDamageAlertMs = 0;
 
     // SFX chunks (loaded from SD sfx/, romfs:/, or clean 48kHz WAV synthesis fallback)
     std::vector<std::string> m_sfxSearchDirs;

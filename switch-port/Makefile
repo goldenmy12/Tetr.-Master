@@ -20,7 +20,7 @@ INCLUDES	:=	source
 
 APP_TITLE	:=	TETR.LAB NX
 APP_AUTHOR	:=	TETR.LAB
-APP_VERSION	:=	2.0.0
+APP_VERSION	:=	3.0.0
 
 #---------------------------------------------------------------------------------
 # Compiler & Linker Flags (C++17 + devkitA64 + SDL2 / SDL2_ttf / SDL2_mixer)
@@ -123,11 +123,11 @@ else
 endif
 
 ifeq ($(strip $(NO_ICON)),)
-	export NROFLAGS += --icon=$(APP_ICON)
+	export NROFLAGS += --icon="$(APP_ICON)"
 endif
 
 ifeq ($(strip $(NO_NACP)),)
-	export NROFLAGS += --nacp=$(CURDIR)/$(TARGET).nacp
+	export NROFLAGS += --nacp="$(CURDIR)/$(TARGET).nacp"
 endif
 
 ifneq ($(APP_TITLEID),)
@@ -141,7 +141,7 @@ ifeq ($(strip $(ROMFS)),)
 endif
 
 ifneq ($(ROMFS),)
-	export NROFLAGS += --romfsdir=$(CURDIR)/$(ROMFS)
+	export NROFLAGS += --romfsdir="$(CURDIR)/$(ROMFS)"
 endif
 
 .PHONY: $(BUILD) clean all
@@ -150,7 +150,7 @@ all: $(BUILD)
 
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
-	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+	@$(MAKE) --no-print-directory -C $(BUILD) -f "$(CURDIR)/Makefile"
 
 clean:
 	@echo clean ...

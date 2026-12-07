@@ -90,10 +90,11 @@ inline KickList getWallKicks(PieceType type, int from, int to, RotationDir dir) 
 
     if (dir == RotationDir::Rot180) {
         if (type == PieceType::I) {
-            if (from == 0 && to == 2)      { kl.offsets = {{{0,0},{0,-1},{0,1},{1,0},{-1,0},{0,0}}}; kl.count = 5; }
-            else if (from == 2 && to == 0) { kl.offsets = {{{0,0},{0,1},{0,-1},{-1,0},{1,0},{0,0}}}; kl.count = 5; }
-            else if (from == 1 && to == 3) { kl.offsets = {{{0,0},{1,0},{-1,0},{0,-1},{0,1},{0,0}}}; kl.count = 5; }
-            else                           { kl.offsets = {{{0,0},{-1,0},{1,0},{0,-1},{0,1},{0,0}}}; kl.count = 5; }
+            // Official TETR.IO SRS+ I-piece 180° kicks (screen coords: +dx right, +dy down)
+            if (from == 0 && to == 2)      { kl.offsets = {{{0,0},{0,-1},{0,0},{0,0},{0,0},{0,0}}}; kl.count = 2; }
+            else if (from == 2 && to == 0) { kl.offsets = {{{0,0},{0, 1},{0,0},{0,0},{0,0},{0,0}}}; kl.count = 2; }
+            else if (from == 1 && to == 3) { kl.offsets = {{{0,0},{1, 0},{0,0},{0,0},{0,0},{0,0}}}; kl.count = 2; }
+            else                           { kl.offsets = {{{0,0},{-1,0},{0,0},{0,0},{0,0},{0,0}}}; kl.count = 2; }
             return kl;
         }
         // SRS+ 180° kicks for J, L, S, T, Z

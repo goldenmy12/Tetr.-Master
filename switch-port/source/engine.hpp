@@ -13,10 +13,19 @@ using BoardGrid = std::array<std::array<PieceType, BOARD_COLS>, TOTAL_ROWS>;
 bool isValidOnBoard(const BoardGrid& board, PieceType type, int x, int y, int rotation);
 int getGhostYOnBoard(const BoardGrid& board, PieceType type, int x, int y, int rotation);
 SpinKind detectSpinOnBoard(const BoardGrid& board, const ActivePiece& piece,
-                           bool lastMoveWasRotate, RotationDir lastRotateDir, int lastKickIndex);
+                           bool lastMoveWasRotate, RotationDir lastRotateDir, int lastKickIndex,
+                           SpinRule rule = SpinRule::AllMiniPlus);
 int lockAndClearOnBoard(const BoardGrid& board, const ActivePiece& piece, BoardGrid& outBoard);
-bool isAllClearOnBoard(const BoardGrid& board);
-int calculateAttackValue(int lines, SpinKind spin, bool isB2B, int combo, bool isAllClear);
+bool isAllClearOnBoard(const BoardGrid& board, int solidRows = 0);
+int calculateAttackValue(int lines,
+                         SpinKind spin,
+                         bool isB2B,
+                         int combo,
+                         bool isAllClear,
+                         bool b2bCharging = true,
+                         int b2bStreak = 1,
+                         bool clearedGarbage = false);
+int computeOptimalFinesseKeys(PieceType type, int targetX, int targetRot);
 
 struct RotateResult {
     bool rotated = false;
@@ -36,6 +45,7 @@ class TetrisEngine {
 public:
     TetrisEngine();
 
+    void setMechanicsConfig(SpinRule spinRule, bool b2bCharging, bool stride7Bag, uint16_t zenithMods = 0);
     void reset(GameMode mode, uint32_t seed = 0, int dojoDrillIndex = 0);
     void loadDojoDrill(int drillIndex);
     void reloadCurrentDojoDrill();
@@ -45,6 +55,9 @@ public:
     int getGhostY() const;
     bool isOnGround() const;
     int getMaxStackHeight() const;
+    SpinRule effectiveSpinRule() const;
+    bool isHoldAllowed() const;
+    bool isInvisibleModActive() const;
 
     // Movement & actions
     bool moveHorizontal(int dx);
@@ -62,9 +75,14 @@ public:
     ClearEvent applyBotMove(const ActivePiece& target, bool useHold,
                             SpinKind spin, RotationDir lastRotDir, int kickIndex);
 
-    // Versus / Mode 99 Garbage Queue
-    void addIncomingGarbage(int lines);
-    int pendingGarbage() const { return m_pendingGarbage; }
+    // Versus / Mode 99 / Zenith Tower Garbage Queue (with 20F / 333ms Travel Delay & Change-on-Attack!)
+    void addIncomingGarbage(int lines, double travelDelayMs = 0.0);
+    void addIncomingSurge(int totalSurgeLines, double baseTravelMs = GARBAGE_TRAVEL_DELAY_MS);
+    int pendingGarbage() const;
+    int activeGarbage() const;
+    int travelingGarbage() const;
+    const std::vector<GarbagePacket>& garbageQueue() const { return m_garbageQueue; }
+    int solidFloorRows() const { return m_solidRows; }
 
     // Timing & simulation
     void advanceTime(double dtMs, float configuredGravityG, bool& outAutoLocked, ClearEvent& outAutoClear);
@@ -79,6 +97,7 @@ public:
     std::array<PieceType, 5> nextQueue() const;
     const LiveStats& stats() const { return m_stats; }
     GameMode mode() const { return m_mode; }
+    uint16_t zenithMods() const { return m_zenithMods; }
     bool isFinished() const { return m_finished; }
     bool isTopOut() const { return m_topOut; }
     double lockTimerMs() const { return m_lockTimerMs; }
@@ -93,13 +112,15 @@ public:
     bool dojoDrillCompleted() const { return m_dojoCompleted; }
 
 private:
-    void refillBag();
+    void refillBag(bool isOpeningBag = false);
     PieceType popNextPiece();
-    void spawnPiece(PieceType forcedType = PieceType::None);
+    void spawnPiece(PieceType forcedType = PieceType::None, bool afterLineClear = false, bool* outClutchSpawn = nullptr);
     void resetLockDelayIfAllowed();
     SpinKind detectSpin() const;
     bool isAllClearBoard() const;
-    bool pushGarbageRows(int count);
+    bool pushGarbageRows(int count, int holeCol, int holeCol2 = -1, bool messierPerRow = false);
+    bool pushSolidFatigueRows(int count);
+    int pickNextGarbageHole(int avoidCol = -1);
     void evaluateDojoPlacement(const ActivePiece& placed, const ClearEvent& ev);
     uint32_t nextRand();
 
@@ -111,6 +132,11 @@ private:
     uint32_t m_rngState = 0x5EED1234u;
 
     GameMode m_mode = GameMode::Sprint40;
+    SpinRule m_spinRule = SpinRule::AllMiniPlus;
+    bool m_b2bCharging = true;
+    bool m_stride7Bag = false;
+    uint16_t m_zenithMods = 0;
+
     LiveStats m_stats{};
     bool m_finished = false;
     bool m_topOut = false;
@@ -124,9 +150,12 @@ private:
     int m_lastKickIndex = 0;
     RotationDir m_lastRotateDir = RotationDir::CW;
     int m_pieceKeysThisTurn = 0;
+    bool m_usedSoftDropThisTurn = false;
 
-    int m_pendingGarbage = 0;
+    std::vector<GarbagePacket> m_garbageQueue;
     int m_lastGarbageHole = 4;
+    int m_solidRows = 0;              // Indestructible Zenith Fatigue floor rows
+    double m_zenithAttackTimerMs = 4500.0;
 
     // Dojo state
     int m_dojoIndex = 0;
@@ -138,16 +167,18 @@ private:
 // Offline curated four.lol & Spin Dojo library
 const std::vector<DojoDrill>& getDojoDrills();
 
-// Visual FX & TETR.IO Top-Out Shatter Explosion physics
+// Visual FX, Attack Beams & TETR.IO Top-Out Shatter Explosion physics
 void triggerLockFlashFx(BoardVisualFx& fx, const std::array<CellCoord, 4>& cells);
 void triggerHardDropFx(BoardVisualFx& fx, const HardDropResult& drop, ColorPaletteId pal, float cellSize = 28.0f);
 void triggerBotDropFx(BoardVisualFx& fx, const ActivePiece& target, ColorPaletteId pal, float cellSize = 24.0f);
 void triggerLineClearFx(BoardVisualFx& fx, const ClearEvent& ev, ColorPaletteId pal, float cellSize);
+void triggerAttackBeamFx(BoardVisualFx& fx, float startX, float startY, float endX, float endY, int strength, bool isSurge);
 void triggerWallBumpFx(BoardVisualFx& fx, int dir);
 void triggerSoftDropBumpFx(BoardVisualFx& fx, float impulse = 130.0f);
 void triggerSpinSlotFx(BoardVisualFx& fx);
 void triggerGarbageImpactFx(BoardVisualFx& fx);
 void triggerClutchCalloutFx(BoardVisualFx& fx);
+void triggerBannerFx(BoardVisualFx& fx, const std::string& title, const std::string& sub, float duration = 1.55f);
 void triggerTopOutExplosion(BoardVisualFx& fx, const TetrisEngine& engine, float cellSize);
 void stepVisualFx(BoardVisualFx& fx, float dtSec, const TetrisEngine& engine);
 
