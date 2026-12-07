@@ -487,32 +487,32 @@ void SwitchRenderer::drawScaledText(TTF_Font* font, const std::string& text, int
 // Atmospheric Backdrops (Matched to src/components/TitleScreen.tsx & App.tsx)
 // ============================================================================
 void SwitchRenderer::drawTwilightBackdrop(float animTimeSec) {
-    // 1. Vertical TETR.IO Twilight Gradient (#0B0E18 -> #111322 -> #1D1420 -> #07080D)
+    // 1. Vertical TETR.IO Warm Twilight Gradient (matches 640px-TETR.IO_title.jpg / image.png)
     constexpr int BANDS = 36;
     const int bandH = LOGICAL_H / BANDS + 1;
     for (int i = 0; i < BANDS; ++i) {
         float t = static_cast<float>(i) / static_cast<float>(BANDS - 1);
         ColorRGB c{};
-        if (t < 0.45f) {
-            c = lerpColor({11, 14, 24}, {17, 19, 34}, t / 0.45f);
+        if (t < 0.42f) {
+            c = lerpColor({20, 22, 26}, {32, 26, 26}, t / 0.42f);
         } else if (t < 0.78f) {
-            c = lerpColor({17, 19, 34}, {32, 20, 34}, (t - 0.45f) / 0.33f);
+            c = lerpColor({32, 26, 26}, {58, 30, 20}, (t - 0.42f) / 0.36f);
         } else {
-            c = lerpColor({32, 20, 34}, {7, 8, 13}, (t - 0.78f) / 0.22f);
+            c = lerpColor({58, 30, 20}, {10, 10, 12}, (t - 0.78f) / 0.22f);
         }
         drawRectFilled(0, i * bandH, LOGICAL_W, bandH, c.r, c.g, c.b, 255);
     }
 
-    // 2. Warm Amber-Sunset Horizon Glow on lower-left (matching TitleScreen.tsx radial gradient)
-    float pulse = 0.92f + 0.08f * std::sin(animTimeSec * 0.8f);
-    for (int r = 5; r >= 1; --r) {
-        int gw = static_cast<int>(r * 195);
-        int gh = static_cast<int>(r * 92);
-        uint8_t a = clampU8(static_cast<int>((22 - r * 3) * pulse));
-        drawRectFilled(230 - gw / 2, 515 - gh / 2, gw, gh, 180, 78, 44, a);
+    // 2. Warm Amber-Sunset Horizon Glow on lower-left (matching image.png radial sunset glow)
+    float pulse = 0.94f + 0.06f * std::sin(animTimeSec * 0.7f);
+    for (int r = 6; r >= 1; --r) {
+        int gw = static_cast<int>(r * 210);
+        int gh = static_cast<int>(r * 98);
+        uint8_t a = clampU8(static_cast<int>((20 - r * 2) * pulse));
+        drawRectFilled(190 - gw / 2, 500 - gh / 2, gw, gh, 210, 96, 42, a);
     }
 
-    // 3. 3-Layer Mountain Ridge Silhouette across bottom 46% (100% SDL2 portable scanline strips!)
+    // 3. 3-Layer Mountain & Pine Ridge Silhouette across bottom 46%
     auto drawMountainLayer = [&](const int* xs, const int* ys, int count, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
         SDL_SetRenderDrawColor(m_renderer, r, g, b, a);
         for (int s = 0; s < count - 1; ++s) {
@@ -529,21 +529,16 @@ void SwitchRenderer::drawTwilightBackdrop(float animTimeSec) {
     };
 
     static constexpr int m1x[9] = {0, 125, 285, 455, 650, 870, 1085, 1280, 1280};
-    static constexpr int m1y[9] = {525, 488, 540, 502, 560, 510, 545, 492, 720};
-    drawMountainLayer(m1x, m1y, 8, 16, 14, 26, 175);
+    static constexpr int m1y[9] = {500, 466, 520, 488, 545, 502, 535, 482, 720};
+    drawMountainLayer(m1x, m1y, 8, 22, 16, 16, 185);
 
     static constexpr int m2x[9] = {0, 100, 215, 375, 570, 765, 995, 1190, 1280};
-    static constexpr int m2y[9] = {585, 572, 612, 578, 628, 590, 612, 568, 592};
-    drawMountainLayer(m2x, m2y, 9, 9, 10, 16, 235);
+    static constexpr int m2y[9] = {572, 560, 602, 570, 622, 584, 608, 562, 586};
+    drawMountainLayer(m2x, m2y, 9, 10, 10, 12, 238);
 
     static constexpr int m3x[11] = {0, 95, 185, 295, 430, 580, 745, 910, 1060, 1185, 1280};
-    static constexpr int m3y[11] = {645, 628, 652, 622, 656, 636, 658, 630, 650, 626, 642};
-    drawMountainLayer(m3x, m3y, 11, 5, 6, 10, 255);
-
-    // 4. Subtle 44px Matrix Grid Overlay (opacity ~0.04)
-    SDL_SetRenderDrawColor(m_renderer, 255, 255, 255, 10);
-    for (int x = 0; x < LOGICAL_W; x += 44) SDL_RenderDrawLine(m_renderer, x, 0, x, LOGICAL_H);
-    for (int y = 0; y < LOGICAL_H; y += 44) SDL_RenderDrawLine(m_renderer, 0, y, LOGICAL_W, y);
+    static constexpr int m3y[11] = {638, 622, 646, 618, 652, 632, 654, 626, 646, 622, 638};
+    drawMountainLayer(m3x, m3y, 11, 5, 6, 8, 255);
 }
 
 void SwitchRenderer::drawGameplayBackdrop(float animTimeSec) {
@@ -558,11 +553,29 @@ void SwitchRenderer::drawGameplayBackdrop(float animTimeSec) {
 }
 
 // ============================================================================
-// Web-Exact UI Primitives (PixelMonogram, MenuRibbon, Hold/Next, B2B Badge)
+// Web-Exact UI Primitives (PixelMonogram with Diagonal Shadow, MenuRibbon, Hold/Next, B2B Badge)
 // ============================================================================
 void SwitchRenderer::drawPixelMonogram(const char* code, int x, int y, int pixelSize,
                                        ColorRGB mainCol, ColorRGB accentCol) {
+    // 1. Long 45-degree dark diagonal drop-shadow (signature TETR.IO Home Menu look!)
     int cIdx = 0;
+    for (const char* p = code; *p != '\0' && cIdx < 3; ++p, ++cIdx) {
+        const char* const* glyph = getPixelGlyph(*p);
+        int xOff = x + cIdx * (4 * pixelSize);
+        for (int r = 0; r < 5; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                if (glyph[r][c] != '1') continue;
+                int px = xOff + c * pixelSize;
+                int py = y + r * pixelSize;
+                for (int s = 2; s <= 12; s += 2) {
+                    drawRectFilled(px + s, py + s, pixelSize - 1, pixelSize - 1, 0, 0, 0, 42);
+                }
+            }
+        }
+    }
+
+    // 2. Crisp foreground pixel-art glyph
+    cIdx = 0;
     for (const char* p = code; *p != '\0' && cIdx < 3; ++p, ++cIdx) {
         const char* const* glyph = getPixelGlyph(*p);
         int xOff = x + cIdx * (4 * pixelSize);
@@ -574,7 +587,7 @@ void SwitchRenderer::drawPixelMonogram(const char* code, int x, int y, int pixel
                 bool hi = (r < 2) || ((cIdx % 2 == 1) && r == 2);
                 ColorRGB col = hi ? accentCol : mainCol;
                 drawRectFilled(px, py, pixelSize - 1, pixelSize - 1, col.r, col.g, col.b, 255);
-                drawRectFilled(px, py + pixelSize - 2, pixelSize - 1, 1, 0, 0, 0, 75);
+                drawRectFilled(px, py + pixelSize - 2, pixelSize - 1, 1, 0, 0, 0, 70);
             }
         }
     }
@@ -585,36 +598,34 @@ void SwitchRenderer::drawMenuRibbon(int x, int y, int w, int h,
                                     RibbonTone tone, bool selected, const std::string& rightBadge,
                                     ColorRGB rightBadgeColor) {
     const RibbonPalette& pal = kRibbonPalettes[static_cast<int>(tone) % 7];
-    const int rx = selected ? (x - 16) : x;
-    const int rw = selected ? (w + 16) : w;
+    const int rx = selected ? (x - 22) : x;
+    const int rw = selected ? (w + 22) : w;
     ColorRGB bg = selected ? pal.bgHover : pal.bg;
     ColorRGB bdr = selected ? pal.glyphAccent : pal.border;
 
-    // Outer subtle glow on focused ribbon
+    // Subtle dark outer drop-shadow beneath each TETR.IO ribbon bar
+    drawRectFilled(rx + 2, y + h, rw, 4, 0, 0, 0, 95);
+
+    // Main translucent TETR.IO ribbon fill + subtle top highlight when hovered/selected
+    drawRectFilled(rx, y, rw, h, bg.r, bg.g, bg.b, selected ? 242 : 212);
     if (selected) {
-        drawRectFilled(rx - 3, y - 3, rw + 3, h + 6, pal.glyphMain.r, pal.glyphMain.g, pal.glyphMain.b, 38);
+        drawRectFilled(rx, y, rw, h / 2, 255, 255, 255, 14);
     }
 
-    // Ribbon fill + bright diagonal sheen when selected
-    drawRectFilled(rx, y, rw, h, bg.r, bg.g, bg.b, selected ? 245 : 225);
-    if (selected) {
-        drawRectFilled(rx, y, rw / 2, h, 255, 255, 255, 18);
-    }
-
-    // 5px neon left accent bar + crisp top/bottom/right borders
-    drawRectFilled(rx, y, 5, h, pal.glyphMain.r, pal.glyphMain.g, pal.glyphMain.b, 255);
+    // Crisp 1px top/bottom/left borders (clean TETR.IO Home aesthetic)
+    drawRectFilled(rx, y, 1, h, bdr.r, bdr.g, bdr.b, selected ? 220 : 110);
     drawRectFilled(rx, y, rw, selected ? 2 : 1, bdr.r, bdr.g, bdr.b, selected ? 240 : 120);
     drawRectFilled(rx, y + h - (selected ? 2 : 1), rw, selected ? 2 : 1, bdr.r, bdr.g, bdr.b, selected ? 240 : 120);
 
     // Blocky 5-row Pixel-Art Monogram (MP, 1P, DJ, 40L, BLZ, ZEN, PC, BOT, 99, CFG)
     int pxSize = (h >= 72) ? 8 : 7;
     int monoH = 5 * pxSize;
-    drawPixelMonogram(code, rx + 24, y + (h - monoH) / 2, pxSize, pal.glyphMain, pal.glyphAccent);
+    drawPixelMonogram(code, rx + 26, y + (h - monoH) / 2, pxSize, pal.glyphMain, pal.glyphAccent);
 
-    // Title & uppercase mono subtitle
-    drawText(m_fontHeader, title, rx + 132, y + (h >= 72 ? 12 : 8),
+    // Title & uppercase subtitle
+    drawText(m_fontHeader, title, rx + 148, y + (h >= 72 ? 12 : 8),
              {pal.title.r, pal.title.g, pal.title.b, 255});
-    drawText(m_fontTiny, subtitle, rx + 132, y + (h >= 72 ? 44 : 38),
+    drawText(m_fontTiny, subtitle, rx + 148, y + (h >= 72 ? 44 : 38),
              {pal.sub.r, pal.sub.g, pal.sub.b, 255});
 
     // Right-side meta badge
@@ -1074,8 +1085,8 @@ void SwitchRenderer::renderMinoToTarget(SDL_Texture* target, PieceType piece, Mi
 
             int cellW = m_customSkinW / 6;
             int cellH = m_customSkinH / 2;
-            int padX = std::max(1, cellW / 32);
-            int padY = std::max(1, cellH / 32);
+            int padX = (m_customSkinW == 768 && m_customSkinH == 256) ? 0 : std::max(1, cellW / 32);
+            int padY = (m_customSkinW == 768 && m_customSkinH == 256) ? 0 : std::max(1, cellH / 32);
             SDL_Rect src{
                 col * cellW + padX,
                 row * cellH + padY,
@@ -1248,8 +1259,8 @@ void SwitchRenderer::renderGhostToTarget(SDL_Texture* target, PieceType piece, C
     if (m_hasCustomSkin && m_customSkinIsGrid6x2 && m_customSkinSheet) {
         int cellW = m_customSkinW / 6;
         int cellH = m_customSkinH / 2;
-        int padX = std::max(1, cellW / 32);
-        int padY = std::max(1, cellH / 32);
+        int padX = (m_customSkinW == 768 && m_customSkinH == 256) ? 0 : std::max(1, cellW / 32);
+        int padY = (m_customSkinW == 768 && m_customSkinH == 256) ? 0 : std::max(1, cellH / 32);
         SDL_Rect src{1 * cellW + padX, 1 * cellH + padY, std::max(1, cellW - padX * 2), std::max(1, cellH - padY * 2)};
         SDL_Rect dst{0, 0, S, S};
         SDL_SetTextureColorMod(m_customSkinSheet, bright.r, bright.g, bright.b);
@@ -2320,40 +2331,39 @@ void SwitchRenderer::drawTitleScreen(const UiState& ui, const SaveRecords& rec, 
                                      const AudioManager& audio, float animTimeSec) {
     (void)animTimeSec;
 
-    // 1. Top TETR.IO Header Bar
-    drawRectFilled(0, 0, LOGICAL_W, 54, 0, 0, 0, 205);
-    drawRectFilled(0, 53, LOGICAL_W, 1, 39, 39, 42, 255);
+    // 1. Top TETR.IO Header Bar (compact 46px bar matching image.png)
+    drawRectFilled(0, 0, LOGICAL_W, 46, 0, 0, 0, 215);
+    drawRectFilled(0, 45, LOGICAL_W, 1, 44, 44, 48, 255);
 
-    drawText(m_fontBody, "HOME", 28, 16, {228, 228, 231, 255});
+    drawText(m_fontBody, "HOME", 22, 12, {228, 228, 231, 255});
     if (ui.titleView != TitleSubView::Home) {
-        drawText(m_fontBody, ">", 96, 16, {113, 113, 122, 255});
+        drawText(m_fontBody, ">", 88, 12, {113, 113, 122, 255});
         drawText(m_fontBody, ui.titleView == TitleSubView::Solo ? "SOLO & ZENITH" : "MULTIPLAYER OFFLINE",
-                 118, 16, {82, 189, 147, 255});
+                 108, 12, {82, 189, 147, 255});
     } else {
-        drawText(m_fontTiny, "SEASON 2 MANUAL  ·  ALL-MINI+  ·  B2B SURGE  ·  ZENITH TOWER  ·  HD RUMBLE  ·  100% OFFLINE",
-                 114, 20, {113, 113, 122, 255});
+        drawText(m_fontTiny, "SEASON 2  ·  ALL-MINI+  ·  B2B SURGE  ·  ZENITH TOWER  ·  100% OFFLINE",
+                 100, 16, {124, 124, 134, 255});
     }
 
-    // Top-Right Career Rank Profile Plate (18 Official Ranks D .. X+!)
+    // Top-Right TETR.IO Profile / Career Rank Plate (matches TETRISWIKI / ANONYMOUS card in image.png)
     const RankMeta& rm = trToRankMeta(rec.careerTr);
-    drawRectFilled(976, 7, 276, 40, 14, 16, 24, 245);
-    drawRectOutline(976, 7, 276, 40, 63, 63, 70, 240);
-    drawText(m_fontTiny, "TETR.LAB NX v3.0", 1192, 10, {255, 255, 255, 255}, 2);
-    drawText(m_fontTiny, std::to_string(rec.careerTr) + " TR  ·  " + rm.title, 1192, 26, {161, 161, 170, 255}, 2);
-    drawRectFilled(1200, 11, 44, 32, rm.color.r / 4, rm.color.g / 4, rm.color.b / 4, 255);
-    drawRectOutline(1200, 11, 44, 32, rm.color.r, rm.color.g, rm.color.b, 255);
-    drawRectOutline(1201, 12, 42, 30, rm.color.r, rm.color.g, rm.color.b, 160);
-    drawText(m_fontBody, rm.tier, 1222, 16, {rm.color.r, rm.color.g, rm.color.b, 255}, 1);
+    drawRectFilled(1018, 5, 246, 36, 18, 18, 22, 245);
+    drawRectOutline(1018, 5, 246, 36, 56, 56, 64, 240);
+    drawText(m_fontTiny, "TETR.LAB NX", 1208, 7, {255, 255, 255, 255}, 2);
+    drawText(m_fontTiny, "OFFLINE · " + std::to_string(rec.careerTr) + " TR", 1208, 22, {220, 88, 88, 255}, 2);
+    drawRectFilled(1216, 8, 42, 30, rm.color.r / 4, rm.color.g / 4, rm.color.b / 4, 255);
+    drawRectOutline(1216, 8, 42, 30, rm.color.r, rm.color.g, rm.color.b, 255);
+    drawText(m_fontBody, rm.tier, 1237, 13, {rm.color.r, rm.color.g, rm.color.b, 255}, 1);
 
-    // 2. Top Notice Row
+    // 2. Top-Left EXIT / BACK Button + Golden Dashed Notice Banner with Top Star (exact image.png!)
     if (ui.titleView != TitleSubView::Home) {
-        drawRectFilled(28, 76, 130, 34, 0, 0, 0, 205);
-        drawRectOutline(28, 76, 130, 34, 113, 113, 122, 240);
-        drawText(m_fontSmall, "[B]  BACK", 93, 84, {244, 244, 245, 255}, 1);
+        drawRectFilled(18, 66, 98, 32, 0, 0, 0, 210);
+        drawRectOutline(18, 66, 98, 32, 113, 113, 122, 230);
+        drawText(m_fontSmall, "[B] BACK", 67, 73, {244, 244, 245, 255}, 1);
     } else {
-        drawRectFilled(28, 76, 142, 34, 0, 0, 0, 195);
-        drawRectOutline(28, 76, 142, 34, 82, 189, 147, 210);
-        drawText(m_fontSmall, "OFFLINE NX", 99, 84, {82, 189, 147, 255}, 1);
+        drawRectFilled(18, 66, 82, 32, 0, 0, 0, 200);
+        drawRectOutline(18, 66, 82, 32, 72, 72, 80, 210);
+        drawText(m_fontSmall, "EXIT [-]", 59, 73, {205, 205, 212, 255}, 1);
     }
 
     char bannerBuf[210];
@@ -2362,12 +2372,14 @@ void SwitchRenderer::drawTitleScreen(const UiState& ui, const SaveRecords& rec, 
                   rm.tier, rec.bestZenithAltitudeM, rec.bestZenithFloor,
                   rec.bestSprintMs > 0.0 ? formatTimeMs(rec.bestSprintMs).c_str() : "--:--.---",
                   static_cast<long long>(rec.bestBlitzScore), rec.bestRoyalePlacement);
-    drawRectFilled(194, 74, 960, 38, 0, 0, 0, 155);
-    drawDashedRect(194, 74, 960, 38, 234, 212, 119, 200);
-    drawText(m_fontTiny, bannerBuf, 674, 86, {234, 212, 119, 255}, 1);
+    drawRectFilled(250, 66, 780, 40, 12, 10, 8, 175);
+    drawDashedRect(250, 66, 780, 40, 234, 152, 68, 220);
+    // Golden 5-point starburst centered on top border of the dashed banner
+    drawStarburst(640, 66, 13.0f, 6.0f, 0.0f, {255, 210, 110}, 255);
+    drawText(m_fontTiny, bannerBuf, 640, 82, {234, 205, 148, 255}, 1);
 
     // 3. Right-Aligned Full-Width Horizontal Stacked TETR.IO Menu Ribbons!
-    constexpr int RIB_X = 186;
+    constexpr int RIB_X = 248;
     constexpr int RIB_W = LOGICAL_W - RIB_X;
 
     if (ui.titleView == TitleSubView::Home) {
@@ -2474,24 +2486,25 @@ void SwitchRenderer::drawTitleScreen(const UiState& ui, const SaveRecords& rec, 
                        std::to_string(rec.totalAllClears) + " PCS", {189, 255, 216});
     }
 
-    // 4. Compact Floating Offline SD Music Bar (bottom-right above footer)
-    drawRectFilled(678, 578, 576, 72, 10, 12, 18, 236);
-    drawRectFilled(678, 578, 4, 72, 82, 189, 147, 255);
-    drawRectOutline(678, 578, 576, 72, 54, 62, 78, 225);
-    drawText(m_fontTiny, "SD MUSIC PLAYER (100% OFFLINE · /switch/tetrio-nx/music/)", 694, 586, {82, 189, 147, 255});
-    drawText(m_fontSmall, audio.currentTrackName(), 694, 606, {255, 255, 255, 255});
+    // 4. Bottom-Left TETR.NX Watermark + Centered Bottom Offline Music Card (matches image.png!)
+    drawText(m_fontHeader, "TETR.LAB", 22, 628, {255, 255, 255, 42});
+
+    drawRectFilled(440, 586, 400, 68, 16, 16, 22, 226);
+    drawRectOutline(440, 586, 400, 68, 130, 132, 152, 215);
+    drawText(m_fontTiny, "BGM OFFLINE (/music/)", 640, 594, {160, 175, 195, 255}, 1);
+    drawText(m_fontSmall, audio.currentTrackName(), 640, 612, {255, 255, 255, 255}, 1);
     char musBuf[128];
-    std::snprintf(musBuf, sizeof(musBuf), "[L/R] Faixa (%d)  ·  [X] Shuffle:%s  ·  [Y] %s  ·  MUS:%d%% SFX:%d%%",
+    std::snprintf(musBuf, sizeof(musBuf), "[L/R] Faixa (%d)  ·  [X] Shuffle:%s  ·  [Y] %s",
                   audio.trackCount(), cfg.musicShuffle ? "ON" : "OFF",
-                  cfg.musicEnabled ? "TOCANDO" : "PAUSADA", cfg.musicVolume, cfg.sfxVolume);
-    drawText(m_fontTiny, musBuf, 694, 629, {180, 190, 210, 255});
+                  cfg.musicEnabled ? "ON" : "OFF");
+    drawText(m_fontTiny, musBuf, 640, 634, {175, 185, 205, 255}, 1);
 
     // 5. Bottom TETR.IO Footer Bar
-    drawRectFilled(0, 668, LOGICAL_W, 52, 0, 0, 0, 225);
-    drawRectFilled(0, 668, LOGICAL_W, 1, 39, 39, 42, 255);
-    drawText(m_fontSmall, "TETR.LAB NX v3.0   |   100% OFFLINE SWITCH EDITION", 28, 686, {244, 244, 245, 255});
-    drawText(m_fontTiny, "[A / TOQUE] CONFIRMAR   ·   [B] VOLTAR   ·   [+] CONFIG   ·   [-] SAIR HBMENU",
-             LOGICAL_W - 28, 688, {161, 161, 170, 255}, 2);
+    drawRectFilled(0, 676, LOGICAL_W, 44, 0, 0, 0, 232);
+    drawRectFilled(0, 676, LOGICAL_W, 1, 42, 42, 46, 255);
+    drawText(m_fontSmall, "WELCOME TO TETR.LAB NX!   ·   100% OFFLINE", 22, 690, {228, 228, 232, 255});
+    drawText(m_fontTiny, "[A / TOQUE] CONFIRMAR   ·   [B] VOLTAR   ·   [+] CONFIG   ·   [-] SAIR",
+             LOGICAL_W - 22, 692, {161, 161, 170, 255}, 2);
 }
 
 // ============================================================================
