@@ -846,6 +846,15 @@ int main(int argc, char** argv) {
         }
 
         renderer.syncOperationMode();
+        // Sync RomFS/SD music zone automatically by game area (Menu, Calm for Zen/Dojo, Zenith, Battle)
+        MusicZone desiredZone = MusicZone::Menu;
+        if (ui.screen == AppScreen::Playing || ui.screen == AppScreen::Countdown || ui.screen == AppScreen::Paused) {
+            GameMode gm = playerEngine.mode();
+            if (gm == GameMode::Zen || gm == GameMode::Dojo) desiredZone = MusicZone::Calm;
+            else if (gm == GameMode::ZenithTower) desiredZone = MusicZone::Zenith;
+            else desiredZone = MusicZone::Battle;
+        }
+        audio.setMusicZone(desiredZone);
         audio.update();
 
         // Poll Player 1, Player 2, and Handheld Touch Screen

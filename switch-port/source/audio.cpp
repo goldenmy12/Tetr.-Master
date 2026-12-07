@@ -885,34 +885,89 @@ void AudioManager::rescanMusicFolder(const char* musicDirPath) {
     m_shuffleBag.clear();
     m_currentTrackIdx = -1;
 
-    if (!musicDirPath || musicDirPath[0] == '\0') return;
+    auto scanDirIntoTracks = [&](const std::string& dirPath) {
+        DIR* d = opendir(dirPath.c_str());
+        if (!d) return;
+        struct dirent* ent = nullptr;
+        while ((ent = readdir(d)) != nullptr) {
+            const char* name = ent->d_name;
+            if (!name || name[0] == '.') continue;
+            std::string fname(name);
+            if (!hasSupportedAudioExt(fname)) continue;
 
-    DIR* dir = opendir(musicDirPath);
-    if (!dir) {
-        return; // Gracefully run with SFX only if folder does not exist
-    }
+            std::string full = dirPath;
+            if (!full.empty() && full.back() != '/' && full.back() != ':') full.push_back('/');
+            full += fname;
 
-    struct dirent* ent = nullptr;
-    while ((ent = readdir(dir)) != nullptr) {
-        const char* name = ent->d_name;
-        if (!name || name[0] == '.') continue;
-        std::string fname(name);
-        if (!hasSupportedAudioExt(fname)) continue;
-
-        std::string full = std::string(musicDirPath);
-        if (!full.empty() && full.back() != '/') full.push_back('/');
-        full += fname;
-
-        struct stat st{};
-        if (stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+            bool isRomfs = (dirPath.rfind("romfs:", 0) == 0);
+            if (!isRomfs) {
+                struct stat st{};
+                if (stat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            }
             m_tracks.push_back({full, makePrettyTrackName(fname)});
         }
+        closedir(d);
+    };
+
+    const char* zoneSub = "menu";
+    switch (m_musicZone) {
+        case MusicZone::Menu:   zoneSub = "menu";   break;
+        case MusicZone::Calm:   zoneSub = "calm";   break;
+        case MusicZone::Battle: zoneSub = "battle"; break;
+        case MusicZone::Zenith: zoneSub = "zenith"; break;
     }
-    closedir(dir);
+
+    if (musicDirPath && musicDirPath[0] != '\0') {
+        m_musicBaseDir = musicDirPath;
+    }
+
+    // 1. Scan zone-specific tracks first: embedded romfs:/music/<zone> + SD sdmc:/switch/tetrio-nx/music/<zone>
+    scanDirIntoTracks(std::string("romfs:/music/") + zoneSub);
+    if (!m_musicBaseDir.empty()) {
+        scanDirIntoTracks(m_musicBaseDir + "/" + zoneSub);
+    }
+
+    // 2. Fallback to root music folders if zone folder has no tracks yet
+    if (m_tracks.empty()) {
+        scanDirIntoTracks("romfs:/music");
+        if (!m_musicBaseDir.empty()) {
+            scanDirIntoTracks(m_musicBaseDir);
+        }
+    }
 
     std::sort(m_tracks.begin(), m_tracks.end(), [](const LocalTrack& a, const LocalTrack& b) {
         return a.displayName < b.displayName;
     });
+}
+
+void AudioManager::setMusicZone(MusicZone zone) {
+    if (m_musicZone == zone && !m_tracks.empty()) return;
+    m_musicZone = zone;
+    if (!m_initialized) return;
+
+    std::string prevPath = (m_currentTrackIdx >= 0 && m_currentTrackIdx < static_cast<int>(m_tracks.size()))
+        ? m_tracks[m_currentTrackIdx].fullPath : std::string();
+
+    rescanMusicFolder(m_musicBaseDir.c_str());
+
+    if (m_tracks.empty()) {
+        Mix_HaltMusic();
+        return;
+    }
+
+    if (!prevPath.empty() && Mix_PlayingMusic() != 0) {
+        for (size_t i = 0; i < m_tracks.size(); ++i) {
+            if (m_tracks[i].fullPath == prevPath) {
+                m_currentTrackIdx = static_cast<int>(i);
+                return;
+            }
+        }
+    }
+
+    if (m_musicEnabled) {
+        int nextIdx = pickNextTrackIndex();
+        if (nextIdx >= 0) playTrackByIndex(nextIdx);
+    }
 }
 
 void AudioManager::refillShuffleBag(int avoidIdx) {

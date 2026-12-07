@@ -235,8 +235,11 @@ bool SwitchRenderer::init() {
 
     // 5. Build additive glow/beam sprites & load optional sdmc:/switch/tetrio-nx/skin.png or skin.jpg (6x2 grid)
     buildEffectTextures();
+    // Load user SD skin override if present, otherwise use embedded official TETR.IO 6x2 skin from romfs:/skin.png!
     if (!tryLoadCustomSkinPng(CUSTOM_SKIN_PATH)) {
-        tryLoadCustomSkinPng(CUSTOM_SKIN_JPG_PATH);
+        if (!tryLoadCustomSkinPng(CUSTOM_SKIN_JPG_PATH)) {
+            tryLoadCustomSkinPng(ROMFS_SKIN_PATH);
+        }
     }
     ensureMinoTextures(MinoSkin::TetrioBevel, ColorPaletteId::TetrioOfficial);
 
@@ -687,13 +690,26 @@ void SwitchRenderer::drawB2BChargeBadge(int rightEdgeX, int y, int width, int b2
         drawText(m_fontBody, "B2B x" + std::to_string(b2bCount), rightEdgeX - 10, y + 5,
                  {textCol.r, textCol.g, textCol.b, 255}, 2);
     } else {
+        float pulse = 1.0f + 0.05f * std::sin(animTimeSec * (tier >= 5 ? 9.0f : 5.5f));
+        float rNow = starR * pulse;
         int starCx = rightEdgeX - static_cast<int>(starR) - 6;
         int starCy = y + plateH / 2;
-        drawText(m_fontSmall, "SURGE x", starCx - static_cast<int>(starR) - 6, starCy - 8,
+        drawText(m_fontBody, "B2B  x", starCx - static_cast<int>(starR) - 8, starCy - 10,
                  {textCol.r, textCol.g, textCol.b, 255}, 2);
-        drawStarburst(starCx, starCy, starR, starR * 0.76f, animTimeSec * 0.85f, starCol, 248);
-        drawText(tier >= 5 ? m_fontHeader : m_fontBody, std::to_string(b2bCount),
-                 starCx, starCy - (tier >= 5 ? 14 : 10), {10, 12, 16, 255}, 1);
+        // Outer additive glow behind starburst
+        drawStarburst(starCx, starCy, rNow * 1.14f, rNow * 0.84f, animTimeSec * 0.85f, starCol, 85);
+        drawStarburst(starCx, starCy, rNow, rNow * 0.76f, animTimeSec * 0.85f, starCol, 250);
+        // Bold dark number with crisp bright rim (exact TETR.IO Surge Charge readability)
+        TTF_Font* numFont = (tier >= 5) ? m_fontHeader : m_fontBody;
+        int numY = starCy - (tier >= 5 ? 14 : 10);
+        std::string numStr = std::to_string(b2bCount);
+        if (tier >= 5) {
+            drawText(numFont, numStr, starCx - 1, numY, {255, 255, 255, 220}, 1);
+            drawText(numFont, numStr, starCx + 1, numY, {255, 255, 255, 220}, 1);
+            drawText(numFont, numStr, starCx, numY - 1, {255, 255, 255, 220}, 1);
+            drawText(numFont, numStr, starCx, numY + 1, {255, 255, 255, 220}, 1);
+        }
+        drawText(numFont, numStr, starCx, numY, {10, 12, 16, 255}, 1);
     }
 }
 
@@ -1185,6 +1201,22 @@ void SwitchRenderer::renderGhostToTarget(SDL_Texture* target, PieceType piece, C
     constexpr int S = MINO_TEX_SIZE;
     ColorRGB gc = getPaletteColor(pal, piece);
     ColorRGB bright = tintColor(gc, 0.28f);
+
+    if (m_hasCustomSkin && m_customSkinIsGrid6x2 && m_customSkinSheet) {
+        int cellW = m_customSkinW / 6;
+        int cellH = m_customSkinH / 2;
+        int padX = std::max(1, cellW / 32);
+        int padY = std::max(1, cellH / 32);
+        SDL_Rect src{1 * cellW + padX, 1 * cellH + padY, std::max(1, cellW - padX * 2), std::max(1, cellH - padY * 2)};
+        SDL_Rect dst{0, 0, S, S};
+        SDL_SetTextureColorMod(m_customSkinSheet, bright.r, bright.g, bright.b);
+        SDL_SetTextureAlphaMod(m_customSkinSheet, 150);
+        SDL_RenderCopy(m_renderer, m_customSkinSheet, &src, &dst);
+        SDL_SetTextureColorMod(m_customSkinSheet, 255, 255, 255);
+        SDL_SetTextureAlphaMod(m_customSkinSheet, 255);
+        SDL_SetRenderTarget(m_renderer, nullptr);
+        return;
+    }
 
     // Dark translucent interior + subtle colored veil + crisp thin bright colored outline
     drawRectFilled(2, 2, S - 4, S - 4, 8, 8, 12, 140);

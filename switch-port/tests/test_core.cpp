@@ -112,6 +112,22 @@ static void testSeason2CombatSurgeAndGarbageTravel() {
     {
         TetrisEngine eng;
         eng.setMechanicsConfig(SpinRule::AllMiniPlus, true, true, 0);
+        // Verify 7-Bag invariant across 100 consecutive bags (700 pieces): every 7 pieces contain I,O,T,S,Z,J,L exactly once!
+        eng.reset(GameMode::Zen, 202607u);
+        for (int bag = 0; bag < 100; ++bag) {
+            uint8_t seenMask = 0;
+            for (int k = 0; k < 7; ++k) {
+                int pIdx = static_cast<int>(eng.active().type);
+                assert(pIdx >= 0 && pIdx < 7);
+                uint8_t bit = static_cast<uint8_t>(1u << pIdx);
+                assert((seenMask & bit) == 0);
+                seenMask |= bit;
+                eng.hardDrop();
+            }
+            assert(seenMask == 0x7Fu);
+        }
+
+        // Verify Stride 7-bag opening piece never starts with S, Z, or O
         for (uint32_t s = 1; s <= 30; ++s) {
             eng.reset(GameMode::Sprint40, s * 977u);
             PieceType p = eng.active().type;

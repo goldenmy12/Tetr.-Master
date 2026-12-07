@@ -11,6 +11,13 @@ namespace tetrio {
 
 constexpr const char* SFX_DIR_PATH = "sdmc:/switch/tetrio-nx/sfx";
 
+enum class MusicZone : uint8_t {
+    Menu = 0,   // Title / Menus (music/menu/)
+    Calm = 1,   // Zen / Dojo (music/calm/)
+    Battle = 2, // Sprint / Blitz / VsBot / Royale99 / 2P (music/battle/)
+    Zenith = 3  // Zenith Tower (music/zenith/)
+};
+
 struct LocalTrack {
     std::string fullPath;
     std::string displayName;
@@ -25,14 +32,16 @@ public:
               const char* sfxDirPath = SFX_DIR_PATH);
     void shutdown();
 
-    // Call once per frame to auto-advance finished SD card music tracks
+    // Call once per frame to auto-advance finished music tracks
     void update();
 
-    // Independent SFX & Local SD Music controls
+    // Independent SFX & Zone-based RomFS/SD Music controls
     void setSfxVolume(int percent);
     void setMusicVolume(int percent);
     void setMusicEnabled(bool enabled);
     void setShuffle(bool shuffle);
+    void setMusicZone(MusicZone zone);
+    MusicZone currentMusicZone() const { return m_musicZone; }
     void nextTrack();
     void prevTrack();
     void rescanMusicFolder(const char* musicDirPath = "sdmc:/switch/tetrio-nx/music");
@@ -196,7 +205,9 @@ private:
     std::array<Mix_Chunk*, 16> m_comboChunks{};
     std::array<Mix_Chunk*, 16> m_comboPowerChunks{};
 
-    // Local SD card music playlist (100% offline, zero network)
+    // Local RomFS + SD card zone-based music playlist (100% offline, zero network)
+    MusicZone m_musicZone = MusicZone::Menu;
+    std::string m_musicBaseDir = "sdmc:/switch/tetrio-nx/music";
     std::vector<LocalTrack> m_tracks;
     std::vector<int> m_shuffleBag;
     int m_currentTrackIdx = -1;

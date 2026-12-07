@@ -135,9 +135,7 @@ ifneq ($(APP_TITLEID),)
 endif
 
 ifeq ($(strip $(ROMFS)),)
-	ifneq ($(wildcard ../public/sfx/move.ogg),)
-		export ROMFS := ../public/sfx
-	endif
+	export ROMFS := $(BUILD)/romfs
 endif
 
 ifneq ($(ROMFS),)
@@ -150,6 +148,9 @@ all: $(BUILD)
 
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
+	@mkdir -p "$(CURDIR)/$(BUILD)/romfs"
+	@if [ -d "$(CURDIR)/../public/sfx" ]; then cp -u "$(CURDIR)/../public/sfx/"*.ogg "$(CURDIR)/$(BUILD)/romfs/" 2>/dev/null || cp "$(CURDIR)/../public/sfx/"*.ogg "$(CURDIR)/$(BUILD)/romfs/" 2>/dev/null || true; fi
+	@if [ -d "$(CURDIR)/romfs" ]; then cp -r "$(CURDIR)/romfs/." "$(CURDIR)/$(BUILD)/romfs/" 2>/dev/null || true; fi
 	@$(MAKE) --no-print-directory -C $(BUILD) -f "$(CURDIR)/Makefile"
 
 clean:

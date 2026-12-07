@@ -15,6 +15,7 @@ namespace tetrio {
 
 constexpr const char* CUSTOM_SKIN_PATH = "sdmc:/switch/tetrio-nx/skin.png";
 constexpr const char* CUSTOM_SKIN_JPG_PATH = "sdmc:/switch/tetrio-nx/skin.jpg";
+constexpr const char* ROMFS_SKIN_PATH = "romfs:/skin.png";
 
 enum class TitleSubView : uint8_t {
     Home = 0,
